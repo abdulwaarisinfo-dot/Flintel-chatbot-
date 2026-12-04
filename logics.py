@@ -10317,6 +10317,23 @@ def _incomplete_answer_envelope() -> str:
     }, ensure_ascii=False)
 
 
+def scan_incomplete_answer_envelope() -> str:
+    """(NO-RESULTS RACE FIX) Saved ONLY when a search hit its time limit twice with no evidence at all. It is a KNOWN format
+    ("no_results", rendered by every frontend) carrying "answer_status": "incomplete" and an explicit reason, so it is never
+    mistaken for a completed search that found nothing: enrich_no_results_answer / freshness / coverage all skip it, and the
+    guest gate treats it as an incomplete (not counted) search."""
+    return json.dumps({
+        "format": "no_results",
+        "answer_status": "incomplete",
+        "incomplete_reason": "scan_deadline",
+        "searched": {"query": None, "platforms": [], "time_window": None},
+        "message": "The search did not finish within the time limit, so there is nothing verified to show yet. "
+                   "This does not mean no matching posts exist.",
+        "likely_reason": "The sources were still being searched when the time limit was reached.",
+        "suggested_actions": ["Run the same search again in a minute."],
+    }, ensure_ascii=False)
+
+
 def _extract_json_object_from_text(text: str) -> str:
     """(DEFENSIVE JSON-EXTRACTION) A small, complex system prompt can
     occasionally cause even a well-instructed model to prepend a short
