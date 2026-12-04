@@ -7,7 +7,7 @@ For every exit of the generator the test checks the gate document AND what was s
 
   success                      counted before anything is shown; answer saved; `done` carries the sign-up flag
   analysis error               released, nothing counted, nothing saved
-  scan deadline / timeout      answer saved (owner only), never counted, slot released
+  scan deadline, no evidence   first time: turn left unanswered, no model call; repeated: "incomplete" answer saved; never counted, slot released
   superseded (before / during) no model call (before) or answer discarded (during); only the notice is saved / shown
   background retry overlap     a retry cannot run while another search is admitted; it can when the slot is free
   save failure after counting  the count stays (the user saw the answer) and a refresh re-delivers without recounting
@@ -136,13 +136,30 @@ def test_stream_empty_answer_releases_and_counts_nothing(spy, monkeypatch):
     assert spy.saved == [] and d["completed"] == 0 and d["inflight"] is None
 
 
-def test_stream_scan_deadline_saves_the_owners_answer_but_never_counts_it(spy, monkeypatch):
+def test_stream_scan_deadline_with_no_evidence_is_deferred_not_answered_and_never_counted(spy, monkeypatch):
+    """(NO-RESULTS RACE FIX) Replaces the old expectation that a model answer built from an EMPTY pool was saved ("limited") at
+    the deadline: that was the false "No Results". The first deadline now leaves the turn unanswered (no model call, nothing
+    saved or shown), counts nothing and frees the slot, so the guest keeps the free search."""
     spy.reserve()
     spy.scan_seconds = 5                                                               # the scan is slower than the deadline
     monkeypatch.setattr(spy.routes, "RESPONSE_TIMEOUT", 0.3)
     out = run_stream(spy)
-    assert len(spy.saved) == 1 and json.loads(spy.saved[0])["answer_status"] == "limited"   # labelled as limited results
-    assert json.loads(spy.saved[0])["headline"] == "Unique headline" and '"limited"' in shown(out)
+    assert spy.analyze_calls == [] and spy.saved == [] and shown(out) == ""
+    assert any("search still running" in c for c in out) and not any('"done": true' in c for c in out)
+    d = doc(spy)
+    assert d["completed"] == 0 and d["inflight"] is None                                # nothing counted, slot freed
+
+
+def test_stream_repeated_scan_deadline_saves_the_incomplete_answer_and_never_counts_it(spy, monkeypatch):
+    spy.reserve()
+    spy.scan_seconds = 5
+    spy.msg["scan_timeouts"] = 1                                                       # the first deadline already happened
+    monkeypatch.setattr(spy.routes, "RESPONSE_TIMEOUT", 0.3)
+    out = run_stream(spy)
+    assert spy.analyze_calls == [] and len(spy.saved) == 1                              # no model call; the honest answer is saved
+    saved = json.loads(spy.saved[0])
+    assert saved["answer_status"] == "incomplete" and saved["incomplete_reason"] == "scan_deadline"
+    assert any('"done": true' in c for c in out)
     d = doc(spy)
     assert d["completed"] == 0 and d["inflight"] is None                                # delivered, uncounted, slot freed
 
