@@ -1483,6 +1483,18 @@ def mark_search_progress_generated(chat_id: str, owner_key: str, topic_key: str)
         log.warning(f"Marking search_progress_generated failed for topic_key={topic_key}: {exc}")
 
 
+def record_scan_timeout(chat_id: str, owner_key: str, topic_key: str, count: int) -> bool:
+    """(NO-RESULTS RACE FIX) Remembers on the turn's message how many times its search hit the time limit with no evidence, so
+    a reload can tell a first deferral (leave the turn unanswered, let the late scan fill the cache) from a repeated one
+    (save the honest "incomplete" answer). Not written for a stopped message. Best-effort: returns False if it could not be written, never raises."""
+    try:
+        _set_on_latest_message(chat_id, owner_key, topic_key, {"scan_timeouts": int(count)}, unless_cancelled=True)
+        return True
+    except Exception as exc:
+        log.warning(f"Recording the scan timeout failed for topic_key={topic_key}: {exc}")
+        return False
+
+
 def save_search_progress_to_chat(chat_id: str, owner_key: str, topic_key: str, progress_content: dict):
     """(SEARCH-PROGRESS UI) Same targeted-update pattern as
     save_claude_answer_to_chat()/save_signal_results_to_chat() — stores
