@@ -1661,8 +1661,10 @@ def test_routes_stream_a_scan_that_hit_its_deadline_is_stated_as_partial(routes_
         while _time.monotonic() < end and not (ev is not None and ev.is_set()):
             _time.sleep(0.02)
         return []
+    # (NO-RESULTS RACE FIX) a deadline with NO evidence at all is no longer answered (it is deferred), so the partial-results
+    # disclosure is checked for the case that still produces an answer: a deadline with saved evidence in hand.
     answer, _ = _stream_answer(routes_env, monkeypatch, True, topup_override=slow_topup, nonblocking=True,
-                               response_timeout=1)
+                               response_timeout=1, cached_posts=SAVED_POSTS)
     fd = answer["data_freshness"]
     assert fd["partial"] == "time_limit", fd
     assert "Partial results: the search stopped at its time limit" in fd["statement"]
