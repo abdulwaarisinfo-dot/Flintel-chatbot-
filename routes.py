@@ -30,6 +30,9 @@ _STOP_POLL_SECONDS = 1.0     # (STOP) how often a running stream re-reads the du
 # RESPONSE_TIMEOUT only re-reads the same window. 3 polls ~ 6 s of extra wait for the collector to ingest. Searches WITHOUT a time
 # range are not affected by this constant at all.
 RANGE_SEARCH_MAX_EXTRA_POLLS = 3
+# (NO-RESULTS RACE FIX) How many times a search that hit its time limit with NO evidence is left unanswered (so the late scan can fill
+# the cache and a reload answers from it) before the honest "incomplete" answer is saved. Never a completed zero-result answer.
+SCAN_TIMEOUT_DEFERRALS = 1
 
 
 def _close_stream_generator_when_idle(gen):
@@ -90,6 +93,7 @@ from logics import build_guidance_note   # (DATA-BACKED GUIDANCE)
 from logics import platform_display_value   # (PLATFORM PERSISTENCE)
 from logics import record_job_time_range, build_time_range_note   # (DATE/TIME)
 from logics import enrich_no_results_answer   # (NO-RESULTS UI)
+from logics import scan_incomplete_answer_envelope   # (NO-RESULTS RACE FIX)
 from logics import freshness_enabled, enrich_freshness_answer   # (FRESHNESS DISCLOSURE)
 from logics import enrich_signal_report, result_coverage_if_enabled, zero_result_coverage_for, enrich_search_mode, search_mode_scope, enrich_search_coverage   # (SIGNAL INTELLIGENCE)
 import search_modes   # (SEARCH MODES) pure: mode normalisation, canonical URLs, merge, provenance
@@ -153,6 +157,7 @@ from index import (
     _trigger_google_fallback_search,    # <-- GOOGLE-FALLBACK POLLING FIX: needed in stream_answer()
     mark_search_progress_generated,     # <-- SEARCH-PROGRESS UI: needed in stream_answer()
     save_search_progress_to_chat,       # <-- SEARCH-PROGRESS UI: needed in stream_answer()
+    record_scan_timeout,                # <-- NO-RESULTS RACE FIX: needed in stream_answer()
     get_current_user,
     _log_user_in,
     create_email_user,
@@ -3622,6 +3627,23 @@ def stream_answer(request: Request, chat_id: str, topic_key: str):
                 **({"fill_with_stubs": False} if _strict_wait else {})
             )
 
+            # (NO-RESULTS RACE FIX) The scan hit its time limit and there is NO evidence of any kind (no cache, no stubs). That is an
+            # INCOMPLETE search, never a completed one with zero results, so no model call and no "No Results" answer is made from it.
+            # First time: the turn is left unanswered (not failed) and the guest reservation is released; the late scan still writes the
+            # topic cache, and a reload re-streams this turn and answers from it. A repeat: the honest "incomplete" answer is saved.
+            _force_incomplete = False
+            if scan_timed_out and not merged_pool:
+                try:
+                    _prior_timeouts = int(msg.get("scan_timeouts") or 0)
+                except (TypeError, ValueError):
+                    _prior_timeouts = 0
+                if _prior_timeouts < SCAN_TIMEOUT_DEFERRALS and record_scan_timeout(chat_id, owner_key, topic_key, _prior_timeouts + 1):
+                    log.warning(f"Scan deadline with no evidence for topic_key={topic_key}: turn left unanswered for a reload (not a no-results answer)")
+                    guest_gate.on_search_incomplete(_gk, msg.get("request_id"))
+                    yield f"data: {json.dumps({'error': 'search still running'})}\n\n"
+                    return
+                _force_incomplete = True
+
             # (SIMULATED-STREAM FIX) Step 1: get the COMPLETE answer first,
             # via the same blocking function every other answer path in this
             # file already uses — no raw live Claude tokens are sent to the
@@ -3691,7 +3713,9 @@ def stream_answer(request: Request, chat_id: str, topic_key: str):
                 # answer on the turn's message: finish THIS turn with it instead of paying for a second call.
                 _st = _run_state()
                 full_answer = _st.get("pending_answer")
-                if not full_answer:
+                if _force_incomplete:
+                    full_answer = scan_incomplete_answer_envelope()      # (NO-RESULTS RACE FIX) no model call: there is nothing to analyse
+                elif not full_answer:
                     with _usage_attribution(chat_id=chat_id, owner_key=owner_key, topic_key=topic_key,
                                             request_id=msg.get("request_id")):
                         full_answer = analyze_with_claude(msg["query"], merged_pool, extra_context=extra_ctx)
@@ -3704,15 +3728,15 @@ def stream_answer(request: Request, chat_id: str, topic_key: str):
                                                          targeting_platform=msg.get("targeting_platform", "all"))):   # (RECENCY) the message's own window
                     full_answer = (_patch_post_urls_into_answer((full_answer or "").strip(), merged_pool,
                                                                 query=msg.get("query"))
-                                   if full_answer else full_answer)
-                if full_answer and msg.get("website_context"):
+                                   if full_answer and not _force_incomplete else full_answer)
+                if full_answer and not _force_incomplete and msg.get("website_context"):
                     full_answer = _inject_website_context_into_answer(full_answer, msg["website_context"])
-                if full_answer:
+                if full_answer and not _force_incomplete:
                     full_answer = enrich_no_results_answer(   # (NO-RESULTS UI) verified search facts + next steps
                         full_answer, msg.get("query"), msg.get("targeting_platform"), msg.get("time_range"),
                         msg.get("time_window_days"), msg.get("keywords"),
                         coverage_fn=lambda: zero_result_coverage_for(msg, chat_id))
-                if full_answer:
+                if full_answer and not _force_incomplete:
                     full_answer = enrich_freshness_answer(   # (FRESHNESS) stored-date / search-activity statement
                         full_answer, merged_pool, time_range=msg.get("time_range"),
                         time_window_days=msg.get("time_window_days"), provenance=_fresh_prov,
@@ -3720,16 +3744,16 @@ def stream_answer(request: Request, chat_id: str, topic_key: str):
                         timed_out=bool(scan_timed_out), platform_note=hackernews_note(chat_id, msg.get("topic_key")))
                 full_answer, results_to_save = (
                     _finalize_answer_and_results(full_answer, merged_pool, seed=msg.get("query", ""))
-                    if full_answer else (full_answer, merged_pool)
+                    if full_answer and not _force_incomplete else (full_answer, [] if _force_incomplete else merged_pool)
                 )
                 answer_integrity.reset_request_kind(_kind_token)
-                if full_answer:      # (ACTIVE INTENT) after integrity: adds the labelled live block, or leaves the answer as is
+                if full_answer and not _force_incomplete:      # (ACTIVE INTENT) after integrity: adds the labelled live block, or leaves the answer as is
                     full_answer = _ai.finish(full_answer, historical=merged_pool, historical_timed_out=bool(scan_timed_out))
-                if full_answer:      # (SIGNAL INTELLIGENCE) after integrity: class per retrieved post with exact quotes + coverage, or unchanged
+                if full_answer and not _force_incomplete:      # (SIGNAL INTELLIGENCE) after integrity: class per retrieved post with exact quotes + coverage, or unchanged
                     full_answer = enrich_signal_report(
                         full_answer, results_to_save, query=msg.get("query"), mode="general" if msg.get("unfiltered") else "topic",
                         coverage=result_coverage_if_enabled(msg, results_to_save, chat_id))
-                if full_answer and _mode_info:      # (SEARCH MODES) which paths ran, what each found, provenance counts
+                if full_answer and not _force_incomplete and _mode_info:      # (SEARCH MODES) which paths ran, what each found, provenance counts
                     full_answer = enrich_search_mode(full_answer, _mode_info, results_to_save)
                     full_answer = enrich_search_coverage(full_answer, msg, _mode_info, results_to_save, chat_id, bool(scan_timed_out))   # (SEARCH COVERAGE) period, sources, one set of counts
             except Exception as exc:
