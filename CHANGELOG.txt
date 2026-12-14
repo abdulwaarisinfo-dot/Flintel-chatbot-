@@ -1,5 +1,5 @@
 FLINTEL - CRITICAL FIX: quadratic regex (ReDoS) in business_profile.extract_website_facts
-Not committed, pushed or deployed. Only the two files below changed; nothing else in the repository is touched.
+Status (corrected): this fix was committed and pushed to origin/main by the repository owner on 2026-12-14 (business_profile.py in 53956080, tests/test_business_profile_html.py in c7c09d32). It is NOT deployed or verified in production. Original text, written before the upload, read: "Not committed, pushed or deployed." Only the two files below changed; nothing else in the repository is touched.
 
 ROOT CAUSE
   The website text was read with lazy regexes (_TITLE, _HEAD, _SCRIPT, _META_DESC*). Repeated unclosed tags make them quadratic
