@@ -200,13 +200,6 @@ templates = Jinja2Templates(directory="templates")
 import secrets as _secrets
 templates.env.globals.setdefault("new_submit_key", lambda: _secrets.token_hex(16))
 
-# (FRONTEND LOADER) A browser's normal page navigation gets the small templates/loader.html, which then fetches the real page
-# (X-Flintel-Client: 1). Registered EXACTLY ONCE, here on the production app (`uvicorn index:app`), and FIRST: the middleware added
-# first is the innermost one, so TrustedHostMiddleware, OriginGuard and the cache / gzip middleware below all still run around it.
-# Only the explicit page allowlist in frontend_loader.py is ever intercepted; FLINTEL_DISABLE_LOADER=1 switches it off.
-from frontend_loader import install_frontend_loader
-install_frontend_loader(app)
-
 # Required for login sessions (stores a signed cookie, not the DB user doc).
 # Also doubles as where we stash the anonymous chat-owner UUID and the
 # currently active chat_id, exactly like a browser-local "current chat"
@@ -2970,6 +2963,8 @@ async def _stop_turn_finisher():
 import routes  # noqa: F401  (registers every route on `app`)
 import lead_routes  # (LEAD MVP) the lead-generation pages: /leads ...
 app.include_router(lead_routes.router)
+import get_leads_routes  # public landing page /get-leads (static render; URL handoff via the session)
+app.include_router(get_leads_routes.router)
 
 if __name__ == "__main__":
     import uvicorn
