@@ -1,0 +1,513 @@
+{#- /get-leads — public landing page. Static: no session, no user, no database on render.
+    Layout, spacing, radii, borders and colour values are taken from the Figma frames (1440w desktop, 390w mobile); the imagery slots of
+    the design are replaced by HTML/CSS placeholder components marked "PLACEHOLDER" below. No third-party brand assets or copy. -#}
+{% macro url_form(p, form_id, form_value, form_error, label_text, button_text) -%}
+{#- One URL form. `p` makes every id unique (the page has this form twice). -#}
+{% set has_error = form_error and form_id == p %}
+<form class="url-form" method="post" action="/get-leads/start" novalidate data-url-form>
+  <input type="hidden" name="form_id" value="{{ p }}">
+  <label class="vh" for="{{ p }}-website">{{ label_text }}</label>
+  <div class="url-field{% if has_error %} is-invalid{% endif %}">
+    <input id="{{ p }}-website" name="website" type="text" inputmode="url" autocomplete="url" autocapitalize="none" spellcheck="false"
+           maxlength="300" placeholder="yourcompany.com" value="{{ form_value if form_id == p else '' }}"
+           aria-describedby="{{ p }}-hint{% if has_error %} {{ p }}-error{% endif %}"{% if has_error %} aria-invalid="true" autofocus{% endif %}>
+    <button class="btn btn-primary" type="submit" data-submit>{{ button_text }}</button>
+  </div>
+  <p class="form-error" id="{{ p }}-error" role="alert"{% if not has_error %} hidden{% endif %}>{% if has_error %}{{ form_error }}{% endif %}</p>
+  <p class="form-hint" id="{{ p }}-hint">You'll sign in next so your leads stay private. No guaranteed leads.</p>
+</form>
+{%- endmacro %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Find People Already Asking for What You Sell — Flintel</title>
+<meta name="description" content="Paste your website. Flintel finds public Reddit and Hacker News posts where buyers ask for a tool, a provider or a recommendation, each with the exact quote and a source link. No guaranteed leads.">
+<link rel="canonical" href="{{ canonical_url }}">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Flintel">
+<meta property="og:title" content="Find People Already Asking for What You Sell — Flintel">
+<meta property="og:description" content="Paste your website. Flintel finds public Reddit and Hacker News posts where buyers ask for a tool, a provider or a recommendation, each with the exact quote and a source link. No guaranteed leads.">
+<meta property="og:url" content="{{ canonical_url }}">
+<meta property="og:image" content="{{ og_image_url }}">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#ffffff">
+<link rel="icon" href="/favicon.ico?v=3" sizes="any">
+<link rel="icon" type="image/png" sizes="48x48" href="/favicon-48x48.png?v=3">
+<link rel="icon" type="image/png" sizes="96x96" href="/favicon-96x96.png?v=3">
+<link rel="icon" type="image/png" sizes="192x192" href="/favicon-192x192.png?v=3">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png?v=3">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  /* ───────────── Design tokens (literal values read from the Figma frames; the file defines no Figma variables) ───────────── */
+  :root {
+    --c-page: #ffffff;
+    --c-ink: #000000;                       /* headings and body text on light surfaces */
+    --c-muted: #58635b;                     /* secondary text */
+    --c-line: #e4ebe6;                      /* hairlines, section frames */
+    --c-line-strong: #d2d9d4;               /* input / secondary-button / pill borders */
+    --c-surface-1: #f9fbf9;                 /* pill, raised cards */
+    --c-surface-2: #f2f5f3;                 /* muted panels, footer, grid background */
+    --c-grid: rgba(88, 99, 91, .09);        /* the 16px grid pattern */
+    --c-field: rgba(0, 0, 0, .06);          /* form container fill (#0000000f) */
+    --c-green: #08872b;                     /* primary buttons */
+    --c-green-text: #066224;                /* green used as small text (AA on the muted surfaces) */
+    --c-focus: #0b5fff;
+    --c-px-green: #2bd66a; --c-px-purple: #a855f7; --c-px-orange: #e39a00; --c-px-dark: #08872b;
+    --c-accent-blue: #66b8ff; --c-accent-pink: #ff8ad7; --c-accent-purple: #c79bff;
+
+    --font: 'Figtree', system-ui, -apple-system, 'Segoe UI', sans-serif;
+    --w-content: 1184px;                    /* the Figma content frame, centred in the 1440 canvas */
+    --gutter: clamp(16px, 4vw, 48px);       /* page side padding (16 at 320, 48 at 1200+) */
+    --space-section: clamp(48px, 7vw, 96px);
+    --space-stack: clamp(16px, 2vw, 24px);
+    --radius-btn: 6px; --radius-field: 8px; --radius-card: 12px; --radius-pill: 9999px;
+    --fs-h1: clamp(2rem, 1.2rem + 3.9vw, 3.5rem);     /* 36px -> 56px (Figma 56 / 1.1) */
+    --fs-h2: clamp(1.75rem, 1.2rem + 2.2vw, 2.5rem);     /* 28px -> 40px */
+    --fs-h3: clamp(1.25rem, 1.1rem + .6vw, 1.5rem);
+    --fs-lead: clamp(1.0625rem, 1rem + .35vw, 1.25rem);
+    --fs-body: 1rem; --fs-small: .875rem;
+  }
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  html { font-family: var(--font); background: var(--c-page); color: var(--c-ink); -webkit-font-smoothing: antialiased; text-size-adjust: 100%; }
+  body { min-height: 100vh; overflow-x: hidden; font-size: var(--fs-body); line-height: 1.5; letter-spacing: .01em; }
+  a { color: inherit; }
+  img { display: block; max-width: 100%; height: auto; }
+  h1, h2, h3 { font-weight: 500; line-height: 1.1; letter-spacing: -.01em; text-wrap: balance; }
+  p { text-wrap: pretty; }
+  .vh { position: absolute; left: 0; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+  :focus-visible { outline: 3px solid var(--c-focus); outline-offset: 2px; border-radius: 4px; }
+  .skip { position: absolute; left: 12px; top: -64px; z-index: 50; background: var(--c-ink); color: #fff; padding: 12px 16px; border-radius: var(--radius-btn); text-decoration: none; }
+  .skip:focus { top: 12px; }
+
+  /* ───────────── Buttons (Figma: 43px high, radius 6, 16px / 500) ───────────── */
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; padding: 0 20px; border: 1px solid transparent;
+         border-radius: var(--radius-btn); font: 500 1rem/1.5 var(--font); letter-spacing: .01em; text-decoration: none; cursor: pointer; white-space: nowrap;
+         transition: background-color .15s ease, border-color .15s ease, color .15s ease; }
+  .btn-primary { background: var(--c-green); color: #fff; }
+  .btn-primary:hover { background: #067a26; }
+  .btn-primary:active { background: #056a21; }
+  .btn-secondary { background: var(--c-field); border-color: var(--c-line-strong); color: var(--c-ink); }
+  .btn-secondary:hover { background: rgba(0, 0, 0, .1); }
+  .btn-secondary:active { background: rgba(0, 0, 0, .14); }
+  .btn-dark { background: var(--c-ink); color: #fff; min-height: 44px; }
+  .btn-dark:hover { background: #26302a; }
+  .btn[disabled] { opacity: .65; cursor: progress; }
+
+  /* ───────────── Page frame: the 1184px bordered column of the design ───────────── */
+  .frame { width: 100%; max-width: calc(var(--w-content) + 2px); margin-inline: auto; border-inline: 1px solid var(--c-line); }
+  .band { border-bottom: 1px solid var(--c-line); }
+  .pad { padding-inline: var(--gutter); }
+  .grid-bg { background-color: var(--c-surface-2); background-image: linear-gradient(var(--c-grid) 1px, transparent 1px), linear-gradient(90deg, var(--c-grid) 1px, transparent 1px); background-size: 16px 16px; }
+
+  .announce { background: var(--c-surface-2); border-bottom: 1px solid var(--c-line); } /* DESIGNED: fills the announcement-bar slot (43px) */
+  .announce p { max-width: 1312px; margin-inline: auto; min-height: 43px; padding: 8px var(--gutter); display: flex; align-items: center; justify-content: center; text-align: center; font-size: var(--fs-small); line-height: 1.4; color: #3d4640; }
+
+  /* ───────────── Header / nav (Figma: 68px, bottom hairline, links left, actions right) ───────────── */
+  .site-header { border-bottom: 1px solid var(--c-line); background: var(--c-page); }
+  .site-header .announce + .inner { border-top: 0; }
+  .site-header .inner { max-width: 1312px; margin-inline: auto; min-height: 68px; padding: 0 var(--gutter); display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+  .brand { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; text-decoration: none; font-weight: 600; font-size: 1.125rem; letter-spacing: .01em; }
+  .brand img { width: 32px; height: 32px; border-radius: 50%; }
+  .nav-links { display: flex; align-items: center; gap: 4px; list-style: none; margin-right: auto; margin-left: 28px; }
+  .nav-links a, .nav-actions a.link { display: inline-flex; align-items: center; min-height: 44px; padding: 0 12px; text-decoration: none; font-size: 1rem; border-radius: var(--radius-btn); }
+  .nav-links a:hover, .nav-actions a.link:hover { background: var(--c-field); }
+  .nav-actions { display: flex; align-items: center; gap: 8px; }
+  .menu { display: none; position: relative; }
+  .menu summary { list-style: none; display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; border: 1px solid var(--c-line-strong); border-radius: var(--radius-btn); cursor: pointer; }
+  .menu summary::-webkit-details-marker { display: none; }
+  .menu .sheet { position: absolute; right: 0; top: 52px; z-index: 20; min-width: 220px; background: var(--c-page); border: 1px solid var(--c-line-strong); border-radius: var(--radius-card); padding: 8px; box-shadow: 0 8px 24px rgba(0, 0, 0, .12); }
+  .menu .sheet a { display: flex; align-items: center; min-height: 44px; padding: 0 12px; text-decoration: none; border-radius: var(--radius-btn); }
+  .menu .sheet a:hover { background: var(--c-surface-2); }
+  @media (max-width: 859px) { .nav-links, .nav-actions { display: none; } .menu { display: block; } }
+
+  /* ───────────── Hero (Figma 1:43: pill, 56px heading, form row, decorative strip) ───────────── */
+  .hero { padding: clamp(32px, 5vw, 60px) var(--gutter) 0; text-align: center; }
+  .pill { display: inline-flex; align-items: center; gap: 12px; min-height: 46px; max-width: 100%; padding: 8px 8px 8px 16px; background: var(--c-surface-1); border: 1px solid var(--c-line); border-radius: var(--radius-pill); font-size: 1rem; text-align: left; }
+  .pill .dot { width: 24px; height: 24px; flex: none; border-radius: 50%; border: 1px solid var(--c-line-strong); background: var(--c-surface-2); display: grid; place-items: center; }
+  .pill .dot::after { content: ""; width: 8px; height: 8px; background: var(--c-green); }
+  .hero h1 { font-size: var(--fs-h1); max-width: 22ch; margin: clamp(20px, 3vw, 31px) auto 0; }
+  .hero .sub { max-width: 46rem; margin: var(--space-stack) auto 0; font-size: var(--fs-lead); line-height: 1.55; color: var(--c-muted); }
+  .hero-form { max-width: 40rem; margin: clamp(24px, 3vw, 32px) auto 0; text-align: left; }
+  .hero-actions { margin-top: 14px; display: flex; justify-content: center; }
+  /* URL form: one row on desktop (field + button inside the 8px-radius container), stacked on narrow screens */
+  .url-form { width: 100%; }
+  .url-field { display: flex; align-items: stretch; gap: 4px; padding: 4px; background: var(--c-field); border: 1px solid var(--c-line-strong); border-radius: var(--radius-field); }
+  .url-field:focus-within { border-color: var(--c-focus); box-shadow: 0 0 0 3px rgba(11, 95, 255, .25); }
+  .url-field.is-invalid { border-color: #b42318; }
+  .url-field input { flex: 1 1 auto; min-width: 0; min-height: 44px; padding: 0 16px; border: 0; border-radius: var(--radius-field); background: transparent; color: var(--c-ink); font: 400 1rem/1.5 var(--font); }
+  .url-field input::placeholder { color: var(--c-muted); opacity: 1; }
+  .url-field input:focus { outline: none; }
+  .url-field .btn { flex: none; }
+  .form-error { margin-top: 8px; color: #b42318; font-size: var(--fs-small); line-height: 1.4; font-weight: 500; }
+  .form-hint { margin-top: 10px; color: var(--c-muted); font-size: var(--fs-small); line-height: 1.5; text-align: center; }
+  .form-error[hidden] { display: none; }
+  @media (max-width: 559px) {
+    .url-field { flex-direction: column; }
+    .url-field input { min-height: 48px; }
+    .url-field .btn { width: 100%; min-height: 48px; }
+  }
+  .px-strip { margin-top: clamp(28px, 4vw, 44px); height: 128px; display: grid; grid-template-columns: repeat(24, 1fr); grid-auto-rows: 1fr; align-items: end; overflow: hidden; } /* PLACEHOLDER: decorative pixel strip in the slot of the design's mascot illustration (1440x128) */
+  .px-strip i { aspect-ratio: 1; display: block; }
+  .px-strip .g1 { background: #f2f5f3; } .px-strip .g2 { background: #e4ebe6; } .px-strip .g3 { background: #d2d9d4; }
+  .px-strip .gr { background: var(--c-px-dark); } .px-strip .gl { background: var(--c-px-green); } .px-strip .pu { background: #cf9eff; } .px-strip .bl { background: #bfe3ff; } .px-strip .pk { background: #ffa6df; } .px-strip .or { background: var(--c-px-orange); }
+  @media (max-width: 719px) { .px-strip { grid-template-columns: repeat(12, 1fr); height: 96px; } .px-strip .m { display: none; } }
+
+  /* ───────────── Showcase: framed grid panel with the illustrative lead mock (Figma 1:79) ───────────── */
+  .showcase { position: relative; padding: clamp(40px, 6vw, 72px) var(--gutter) clamp(40px, 6vw, 72px); }
+  .px-cluster { position: absolute; top: 12px; width: 24px; height: 24px; }
+  .px-cluster::before, .px-cluster::after { content: ""; position: absolute; width: 8px; height: 8px; }
+  .px-cluster.l { left: 16px; } .px-cluster.l::before { left: 0; top: 0; background: #2dff6a; } .px-cluster.l::after { left: 8px; top: 8px; background: var(--c-px-purple); }
+  .px-cluster.r { right: 16px; } .px-cluster.r::before { right: 8px; top: 8px; background: var(--c-px-dark); } .px-cluster.r::after { right: 0; top: 0; background: var(--c-px-orange); }
+  .section-title { text-align: center; font-size: var(--fs-h2); margin-bottom: var(--space-stack); }
+  .section-sub { max-width: 40rem; margin: 0 auto clamp(24px, 3vw, 40px); text-align: center; color: var(--c-muted); font-size: var(--fs-lead); line-height: 1.55; }
+  .mock { max-width: 1000px; margin-inline: auto; background: #fff; border: 1px solid var(--c-line-strong); border-left: 4px solid var(--c-green); border-radius: 0 var(--radius-card) var(--radius-card) 0; overflow: hidden; }
+  .mock-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 14px clamp(16px, 2.5vw, 24px); border-bottom: 1px solid var(--c-line); background: var(--c-surface-1); }
+  .mock-head strong { font-weight: 600; font-size: 1rem; }
+  .badge { display: inline-flex; align-items: center; min-height: 28px; padding: 0 12px; border-radius: var(--radius-pill); border: 1px solid var(--c-line-strong); background: #fff; font-size: .8125rem; font-weight: 600; color: #3d4640; }
+  .badge.example { border-color: #9a6700; background: #fff8e1; color: #6a4500; }
+  .mock-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
+  .mock-list { border-right: 1px solid var(--c-line); background: var(--c-surface-1); }
+  .mock-list .row { padding: 16px clamp(16px, 2vw, 20px); border-bottom: 1px solid var(--c-line); font-size: var(--fs-small); line-height: 1.45; }
+  .mock-list .row.active { background: #fff; box-shadow: inset 3px 0 0 var(--c-green); }
+  .mock-list .row b { display: block; font-weight: 600; margin-bottom: 2px; }
+  .mock-list .row span { color: var(--c-muted); }
+  .lead-card { padding: clamp(18px, 3vw, 32px); text-align: left; }
+  .tags { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+  .tag { display: inline-flex; align-items: center; min-height: 28px; padding: 0 12px; border-radius: var(--radius-pill); background: var(--c-surface-2); border: 1px solid var(--c-line); font-size: .8125rem; font-weight: 600; }
+  .tag.hp { background: #e8f6ec; border-color: #b9e0c4; color: var(--c-green-text); }
+  .lead-card h3 { font-size: var(--fs-h3); line-height: 1.25; margin-bottom: 12px; }
+  .lead-card blockquote { margin: 0 0 14px; padding: 4px 0 4px 16px; border-left: 3px solid var(--c-line-strong); font-size: 1.0625rem; line-height: 1.6; overflow-wrap: anywhere; }
+  .lead-card .meta { color: var(--c-muted); font-size: var(--fs-small); margin-bottom: 14px; overflow-wrap: anywhere; }
+  .why { background: var(--c-surface-2); border: 1px solid var(--c-line); border-radius: var(--radius-field); padding: 14px 16px; }
+  .why h4 { font-size: .8125rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--c-green-text); margin-bottom: 6px; }
+  .why ul { list-style: none; display: grid; gap: 6px; font-size: .9375rem; line-height: 1.5; }
+  .why li { padding-left: 18px; position: relative; }
+  .why li::before { content: ""; position: absolute; left: 0; top: .6em; width: 7px; height: 7px; background: var(--c-green); }
+  .mock-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+  .mock-actions .fake { display: inline-flex; align-items: center; min-height: 36px; padding: 0 14px; border-radius: var(--radius-btn); border: 1px solid var(--c-line-strong); background: var(--c-field); font-size: .875rem; font-weight: 500; }
+  .mock-note { padding: 12px clamp(16px, 2.5vw, 24px); border-top: 1px solid var(--c-line); font-size: .8125rem; color: var(--c-muted); background: var(--c-surface-1); }
+  @media (max-width: 719px) { .mock-body { grid-template-columns: minmax(0, 1fr); } .mock-list { display: none; } }
+
+  /* ───────────── Sources strip (honest replacement for the design's logo marquee, Figma 1:104) ───────────── */
+  .sources { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px 28px; padding: 28px var(--gutter); background: var(--c-page); text-align: center; }
+  .sources .lab { color: var(--c-muted); font-size: var(--fs-small); }
+  .sources .src { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; font-weight: 500; }
+  .sources .src small { color: var(--c-muted); font-weight: 400; font-size: var(--fs-small); }
+  .sq { width: 10px; height: 10px; background: var(--c-green); display: inline-block; flex: none; }
+
+  /* ───────────── Cards in a bordered grid: three steps (Figma 1:174 / 1:234 card pattern) ───────────── */
+  .section-head { padding: clamp(40px, 6vw, 72px) var(--gutter) clamp(28px, 4vw, 48px); text-align: center; border-bottom: 1px solid var(--c-line); }
+  .section-head .section-title { margin-bottom: 0; }
+  .steps { overflow: hidden; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); }
+  .step { padding: clamp(20px, 3vw, 40px) clamp(16px, 2.5vw, 32px) clamp(28px, 4vw, 48px); border-right: 1px solid var(--c-line); border-bottom: 1px solid var(--c-line); margin-right: -1px; margin-bottom: -1px; }
+  .thumb { position: relative; aspect-ratio: 4 / 3; margin-bottom: 24px; overflow: hidden; padding: 12%; display: flex; align-items: center; justify-content: center; border: 1px solid var(--c-line); } /* PLACEHOLDER: the design's 4:3 product-screenshot slot, filled by a small HTML/CSS mock */
+  .thumb .card { width: 100%; background: #fff; border: 1px solid var(--c-line-strong); border-radius: var(--radius-field); border-left-width: 4px; padding: 12px 14px; font-size: .8125rem; line-height: 1.4; box-shadow: 0 1px 2px rgba(0, 0, 0, .05); }
+  .thumb.t1 .card { border-left-color: var(--c-green); } .thumb.t2 .card { border-left-color: var(--c-accent-blue); } .thumb.t3 .card { border-left-color: var(--c-accent-pink); }
+  .thumb .card .line { height: 8px; border-radius: 4px; background: var(--c-line); margin-top: 8px; }
+  .thumb .card .line.w60 { width: 60%; } .thumb .card .line.w80 { width: 80%; }
+  .thumb .chip { display: inline-block; margin: 6px 6px 0 0; padding: 2px 10px; border-radius: var(--radius-pill); background: var(--c-surface-2); border: 1px solid var(--c-line); font-size: .75rem; }
+  @media (max-width: 899px) { .steps { grid-template-columns: minmax(0, 1fr); } .thumb { aspect-ratio: 16 / 9; padding: 6% 10%; } }
+  @media (max-width: 559px) { .thumb { aspect-ratio: 16 / 9; padding: 6% 10%; } }
+  .step .num { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 50%; background: var(--c-green); color: #fff; font-size: .875rem; font-weight: 600; margin-right: 10px; vertical-align: middle; }
+  .step h3 { font-size: var(--fs-h3); line-height: 1.25; margin-bottom: 8px; }
+  .step p { color: var(--c-muted); font-size: 1.0625rem; line-height: 1.55; }
+
+  /* ───────────── What counts as a lead (Figma 1:345: large statement left, stacked cells right) ───────────── */
+  .counts { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
+  .counts .lead-text { align-content: center; padding: clamp(32px, 5vw, 72px) var(--gutter); border-right: 1px solid var(--c-line); }
+  .counts .lead-text .eyebrow { display: flex; align-items: center; gap: 10px; font-size: .8125rem; letter-spacing: .08em; text-transform: uppercase; color: var(--c-muted); margin-bottom: 20px; }
+  .counts .lead-text h2 { font-size: var(--fs-h2); line-height: 1.2; margin-bottom: 20px; }
+  .counts .lead-text p { color: var(--c-muted); font-size: var(--fs-lead); line-height: 1.6; max-width: 38rem; }
+  .counts .cells { display: grid; grid-template-rows: repeat(4, 1fr); }
+  .counts .cell { padding: clamp(20px, 3vw, 32px) clamp(16px, 2.5vw, 36px); border-bottom: 1px solid var(--c-line); }
+  .counts .cell:last-child { border-bottom: 0; }
+  .counts .cell h3 { font-size: clamp(1.25rem, 1.1rem + .6vw, 1.5rem); font-weight: 500; color: var(--c-green-text); margin-bottom: 6px; }
+  .counts .cell p { font-size: var(--fs-small); line-height: 1.5; color: var(--c-muted); }
+  @media (max-width: 899px) { .counts { grid-template-columns: 1fr; } .counts .lead-text { border-right: 0; border-bottom: 1px solid var(--c-line); } .counts .cells { grid-template-rows: none; } }
+
+  /* ───────────── FAQ (the design has no accordion: built from its bordered cells and the multi-colour top rule of 1:420) ───────────── */
+  .rule { display: grid; grid-template-columns: repeat(9, 1fr); height: 8px; } /* the design's coloured top rule */
+  .rule i:nth-child(1) { background: #cdd3cf; } .rule i:nth-child(2) { background: #b9bfba; } .rule i:nth-child(3) { background: var(--c-accent-blue); } .rule i:nth-child(4) { background: var(--c-accent-pink); }
+  .rule i:nth-child(5) { background: var(--c-accent-purple); } .rule i:nth-child(6) { background: var(--c-px-dark); } .rule i:nth-child(7) { background: var(--c-px-green); } .rule i:nth-child(8) { background: var(--c-accent-purple); } .rule i:nth-child(9) { background: var(--c-accent-purple); }
+  .faq { padding: 0; }
+  .faq details { border-bottom: 1px solid var(--c-line); }
+  .faq summary { list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 64px; padding: 16px var(--gutter); cursor: pointer; font-size: clamp(1.0625rem, 1rem + .4vw, 1.25rem); font-weight: 500; line-height: 1.3; }
+  .faq summary::-webkit-details-marker { display: none; }
+  .faq summary:hover { background: var(--c-surface-1); }
+  .faq summary .chev { flex: none; width: 24px; height: 24px; border-radius: 50%; border: 1px solid var(--c-line-strong); background: var(--c-surface-2); position: relative; }
+  .faq summary .chev::before { content: ""; position: absolute; left: 8px; top: 7px; width: 6px; height: 6px; border-right: 2px solid var(--c-ink); border-bottom: 2px solid var(--c-ink); transform: rotate(45deg); transition: transform .15s ease; }
+  .faq details[open] summary .chev::before { transform: rotate(-135deg); top: 10px; }
+  .faq .answer { padding: 0 var(--gutter) 24px; max-width: 52rem; color: var(--c-muted); font-size: 1.0625rem; line-height: 1.65; }
+  .faq .answer a { color: var(--c-green-text); text-underline-offset: 3px; }
+
+  /* ───────────── Final call to action (Figma 1:467: two columns, eyebrow + heading left, copy + form right) ───────────── */
+  .cta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cta .col { min-width: 0; padding: clamp(32px, 5vw, 72px) var(--gutter); }
+  .cta .col + .col { border-left: 1px solid var(--c-line); }
+  .cta .eyebrow { display: flex; align-items: center; gap: 10px; font-size: .8125rem; letter-spacing: .08em; text-transform: uppercase; color: var(--c-muted); margin-bottom: clamp(24px, 4vw, 56px); }
+  .cta h2 { font-size: var(--fs-h2); line-height: 1.2; max-width: 20ch; }
+  .cta .col p.copy { color: var(--c-muted); font-size: var(--fs-lead); line-height: 1.6; margin-bottom: 24px; }
+  .cta .form-hint { text-align: left; }
+  .px-row { display: grid; grid-template-columns: repeat(6, 1fr); border-top: 1px solid var(--c-line); } /* PLACEHOLDER: the design's grid of repository cells, kept as empty tinted cells */
+  .px-row i { aspect-ratio: 16 / 9; border-right: 1px solid var(--c-line); border-bottom: 1px solid var(--c-line); background: var(--c-surface-1); }
+  .px-row i:nth-child(3n+2) { background: var(--c-surface-2); } .px-row i:nth-child(5n) { background: #e6ece8; } .px-row i:last-child { border-right: 0; }
+  @media (max-width: 799px) { .cta { grid-template-columns: minmax(0, 1fr); } .cta .col + .col { border-left: 0; border-top: 1px solid var(--c-line); } .px-row { grid-template-columns: repeat(3, 1fr); } .px-row i:nth-child(n+7) { display: none; } }
+
+  /* ───────────── Footer (Figma 1:730: muted surface, link columns, bottom bar) ───────────── */
+  .site-footer { background: var(--c-surface-2); border-top: 2px solid var(--c-green); }
+  .site-footer .inner { max-width: 1312px; margin-inline: auto; padding: clamp(32px, 5vw, 56px) var(--gutter) 0; }
+  .site-footer .tag-line { margin-top: 16px; max-width: 28rem; color: var(--c-muted); font-size: 1rem; line-height: 1.55; }
+  .foot-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 24px 32px; margin-top: clamp(32px, 5vw, 56px); }
+  .foot-cols h2 { font-size: .8125rem; font-weight: 500; letter-spacing: .06em; text-transform: uppercase; color: var(--c-muted); padding-top: 18px; border-top: 1px solid var(--c-line); margin-bottom: 8px; }
+  .foot-cols ul { list-style: none; }
+  .foot-cols a, .foot-cols li.plain { display: flex; align-items: center; min-height: 44px; font-size: 1rem; text-decoration: none; }
+  .foot-cols a:hover { text-decoration: underline; text-underline-offset: 3px; }
+  .foot-cols li.plain { color: var(--c-muted); }
+  .foot-bar { margin-top: 24px; padding: 20px 0 28px; border-top: 1px solid var(--c-line); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 24px; color: var(--c-muted); font-size: .8125rem; letter-spacing: .04em; text-transform: uppercase; }
+
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; } }
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to main content</a>
+
+<header class="site-header">
+<div class="announce"><p>Today Flintel searches Reddit and Hacker News stories. Scans start only when you ask.</p></div>
+  <div class="inner">
+    <a class="brand" href="/" aria-label="Flintel home">
+      <img src="/favicon-48x48.png?v=3" width="32" height="32" alt="">
+      <span>Flintel</span>
+    </a>
+    <nav aria-label="Main" style="display:contents">
+      <ul class="nav-links">
+        <li><a href="/discover">Discover</a></li>
+        <li><a href="/find-buyers-on-reddit">Find buyers on Reddit</a></li>
+        <li><a href="/billing/upgrade">Pricing</a></li>
+      </ul>
+      <div class="nav-actions">
+        <a class="link" href="/">Sign in</a>
+        <a class="btn btn-dark" href="#start">Find my leads</a>
+      </div>
+      <details class="menu">
+        <summary aria-label="Menu"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M3 6h14M3 10h14M3 14h14" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg></summary>
+        <div class="sheet">
+          <a href="#start">Find my leads</a>
+          <a href="/discover">Discover</a>
+          <a href="/find-buyers-on-reddit">Find buyers on Reddit</a>
+          <a href="/billing/upgrade">Pricing</a>
+          <a href="/">Sign in</a>
+        </div>
+      </details>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+  <!-- 1. Hero ─────────────────────────────────────────────── -->
+  <div class="frame band">
+    <section class="hero" id="start" aria-labelledby="hero-title">
+      <p class="pill"><span>Searches Reddit and Hacker News posts today</span><span class="dot" aria-hidden="true"></span></p>
+      <h1 id="hero-title">Find people already asking for what you sell.</h1>
+      <p class="sub">Paste your website. Flintel learns your business and finds public Reddit and Hacker News posts where buyers ask for a tool, a provider or a recommendation, each with the exact quote and a link to the source.</p>
+      <div class="hero-form">
+        {{ url_form('hero', form_id, form_value, form_error, 'Your website address', 'Find my leads') }}
+        <div class="hero-actions"><a class="btn btn-secondary" href="#how">See how it works</a></div>
+      </div>
+      <!-- PLACEHOLDER: decorative pixel strip occupying the 1440x128 slot of the design's mascot illustration (no third-party artwork) -->
+      <div class="px-strip" aria-hidden="true">
+        {% for c in ['g1','g2','g1','g3','g2','g1','g2','g3','pu','bl','g2','g1','g2','gr','g3','pk','g1','gr','g2','g3','g1','g2','gl','g1'] %}<i class="{{ c }}{{ ' m' if loop.index > 12 else '' }}"></i>{% endfor %}
+        {% for c in ['g2','g1','g2','g3','g1','bl','g2','g3','g1','g2','gr','pu','g1','gl','g2','g1','pk','g3','g2','g1','gr','g3','g1','g2'] %}<i class="{{ c }}{{ ' m' if loop.index > 12 else '' }}"></i>{% endfor %}
+      </div>
+    </section>
+  </div>
+
+  <!-- 2. Illustrative lead card (the design's large framed product panel) ─────────────── -->
+  <div class="band grid-bg">
+    <section class="showcase frame" style="border-inline:0;background:none" aria-labelledby="example-title">
+      <span class="px-cluster l" aria-hidden="true"></span><span class="px-cluster r" aria-hidden="true"></span>
+      <h2 class="section-title" id="example-title">What a lead looks like</h2>
+      <p class="section-sub">Every lead carries the words a person actually wrote, where they wrote them, and why it matched your business.</p>
+      <div class="mock">
+        <div class="mock-head">
+          <strong>Your leads</strong>
+          <span class="badge example">Illustrative example</span>
+        </div>
+        <div class="mock-body">
+          <div class="mock-list" aria-hidden="true">
+            <div class="row active"><b>Looking for a simple invoicing tool</b><span>Reddit · Asking for recommendations</span></div>
+            <div class="row"><b>Which provider handles payroll for small teams?</b><span>Reddit · Looking for a provider</span></div>
+            <div class="row"><b>Ask: best way to track client follow-ups?</b><span>Hacker News · Asking for recommendations</span></div>
+          </div>
+          <article class="lead-card" aria-label="Illustrative example of a lead">
+            <div class="tags"><span class="tag hp">High potential</span><span class="tag">Asking for recommendations</span><span class="tag">Recent</span></div>
+            <h3>Looking for a simple invoicing tool for a two-person agency</h3>
+            <blockquote>“We're sending invoices from spreadsheets and it's getting messy. Does anyone have an invoicing tool they'd recommend for a very small agency?”</blockquote>
+            <p class="meta">Reddit · example community · example author · example date</p>
+            <div class="why">
+              <h4>Why it matched</h4>
+              <ul>
+                <li>Asks for a recommendation in the category your business sells in.</li>
+                <li>Describes the problem your profile says you solve.</li>
+              </ul>
+            </div>
+            <div class="mock-actions" aria-hidden="true"><span class="fake">Open original</span><span class="fake">Save</span><span class="fake">Contacted</span><span class="fake">Skip</span></div>
+          </article>
+        </div>
+        <p class="mock-note">Illustrative example only: the post, community, author and date are made up to show the layout. Real leads link to the original public post.</p>
+      </div>
+    </section>
+  </div>
+
+  <!-- 3. Sources strip ─────────────────────────────────────── -->
+  <div class="band">
+    <div class="sources" role="group" aria-label="Sources searched today">
+      <span class="lab">Sources searched today</span>
+      <span class="src"><span class="sq" aria-hidden="true"></span>Reddit <small>stored conversations</small></span>
+      <span class="src"><span class="sq" aria-hidden="true"></span>Hacker News <small>live stories</small></span>
+    </div>
+  </div>
+
+  <!-- 4. Three steps ───────────────────────────────────────── -->
+  <section id="how" aria-labelledby="how-title">
+    <div class="frame band">
+      <div class="section-head"><h2 class="section-title" id="how-title">Three steps from your website to real leads</h2></div>
+      <div class="steps">
+        <article class="step">
+          <!-- PLACEHOLDER: 4:3 thumbnail slot (HTML/CSS mock, not a screenshot) -->
+          <div class="thumb t1 grid-bg" aria-hidden="true"><div class="card"><strong>yourcompany.com</strong><div class="line w80"></div><div class="line w60"></div></div></div>
+          <h3><span class="num" aria-hidden="true">1</span>Paste your website</h3>
+          <p>Enter your address above. We only check that it is a valid website address, then you sign in so your work stays private.</p>
+        </article>
+        <article class="step">
+          <div class="thumb t2 grid-bg" aria-hidden="true"><div class="card"><strong>Your business profile</strong><div><span class="chip">What you sell</span><span class="chip">Ideal customers</span><span class="chip">Problems solved</span></div></div></div>
+          <h3><span class="num" aria-hidden="true">2</span>Confirm your business profile</h3>
+          <p>Review what you sell, who buys it and the problems you solve. You edit the profile before anything is searched.</p>
+        </article>
+        <article class="step">
+          <div class="thumb t3 grid-bg" aria-hidden="true"><div class="card"><strong>“…can anyone recommend…”</strong><div class="line w80"></div><div class="line w60"></div></div></div>
+          <h3><span class="num" aria-hidden="true">3</span>Review evidence-backed leads</h3>
+          <p>Each lead shows the exact quote, a link to the source post, an intent label and why it matched.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- 5. What counts as a lead ─────────────────────────────── -->
+  <section aria-labelledby="counts-title">
+    <div class="frame band">
+      <div class="counts">
+        <div class="lead-text">
+          <p class="eyebrow"><span class="sq" aria-hidden="true"></span>What counts as a lead</p>
+          <h2 id="counts-title">A lead is a real post you can read, check and answer.</h2>
+          <p>Flintel shows evidence, not a score you have to trust. If a post cannot be shown with its exact words and a source link, it is not a lead.</p>
+        </div>
+        <div class="cells">
+          <div class="cell"><h3>Exact quote</h3><p>The words the person wrote, copied as they are.</p></div>
+          <div class="cell"><h3>Source link</h3><p>A link to the original public post so you can check it.</p></div>
+          <div class="cell"><h3>Intent label</h3><p>Whether they are asking for a recommendation, a provider or describing a problem.</p></div>
+          <div class="cell"><h3>Recency</h3><p>How recent the post is, or that no verified date is available.</p></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 6. FAQ ────────────────────────────────────────────────── -->
+  <section aria-labelledby="faq-title">
+    <div class="rule" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+    <div class="frame band">
+      <div class="section-head"><h2 class="section-title" id="faq-title">Questions, answered plainly</h2></div>
+      <div class="faq">
+        <details>
+          <summary>Which sources does Flintel search?<span class="chev" aria-hidden="true"></span></summary>
+          <p class="answer">Today: stored Reddit conversations and live Hacker News stories. Hacker News comments are not searched. There is no X, LinkedIn, Facebook, Instagram or TikTok source yet.</p>
+        </details>
+        <details>
+          <summary>Does it watch for new leads in the background?<span class="chev" aria-hidden="true"></span></summary>
+          <p class="answer">No. Scans are started by you, and a daily limit applies. There is no background monitoring, email alert or digest yet.</p>
+        </details>
+        <details>
+          <summary>Are leads guaranteed?<span class="chev" aria-hidden="true"></span></summary>
+          <p class="answer">No. A search can return few leads or none. Flintel only shows posts it can quote exactly and link to, and it never invents a post.</p>
+        </details>
+        <details>
+          <summary>What happens when I paste my website?<span class="chev" aria-hidden="true"></span></summary>
+          <p class="answer">On this page we only check that the address is valid. You then sign in and land on your business profile with the address filled in. You review and edit the profile before any search runs.</p>
+        </details>
+        <details>
+          <summary>Who can see my leads?<span class="chev" aria-hidden="true"></span></summary>
+          <p class="answer">Your profile and leads are saved to your account after you sign in and are shown only to you.</p>
+        </details>
+        <details>
+          <summary>How much does it cost?<span class="chev" aria-hidden="true"></span></summary>
+          <p class="answer">See the <a href="/billing/upgrade">pricing page</a> for plans. Lead scans are not priced separately on this page.</p>
+        </details>
+      </div>
+    </div>
+  </section>
+
+  <!-- 7. Final call to action ──────────────────────────────── -->
+  <section aria-label="Get started with your website">
+    <div class="frame">
+      <div class="px-row" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      <div class="cta">
+        <div class="col">
+          <p class="eyebrow"><span class="sq" aria-hidden="true"></span>Start with your website</p>
+          <h2 id="cta-title">Find people already asking for what you sell.</h2>
+        </div>
+        <div class="col">
+          <p class="copy">Paste your website and review your business profile, then see the public posts where buyers ask for what you sell, each with its exact quote and source link.</p>
+          {{ url_form('cta', form_id, form_value, form_error, 'Your website address', 'Find my leads') }}
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <div class="inner">
+    <a class="brand" href="/" aria-label="Flintel home"><img src="/favicon-48x48.png?v=3" width="32" height="32" alt="" loading="lazy"><span>Flintel</span></a>
+    <p class="tag-line">Find public posts where people ask for what you sell, with the exact quote and a link to the source. No guaranteed leads.</p>
+    <nav class="foot-cols" aria-label="Footer">
+      <div>
+        <h2>Product</h2>
+        <ul>
+          <li><a href="/discover">Discover</a></li>
+          <li><a href="/find-buyers-on-reddit">Find buyers on Reddit</a></li>
+          <li><a href="/billing/upgrade">Pricing</a></li>
+        </ul>
+      </div>
+      <div>
+        <h2>Sources today</h2>
+        <ul>
+          <li class="plain">Reddit (stored conversations)</li>
+          <li class="plain">Hacker News (live stories)</li>
+        </ul>
+      </div>
+    </nav>
+    <div class="foot-bar"><span>© 2026 Flintel</span><span>Examples on this page are illustrative</span></div>
+  </div>
+</footer>
+
+<script>
+  // Disable the button while the form is being sent (no double submit); re-enable when the page is restored from the back/forward cache.
+  (function () {
+    var forms = document.querySelectorAll('[data-url-form]');
+    Array.prototype.forEach.call(forms, function (f) {
+      f.addEventListener('submit', function () {
+        var b = f.querySelector('[data-submit]');
+        if (b) { b.disabled = true; b.setAttribute('aria-busy', 'true'); }
+      });
+    });
+    window.addEventListener('pageshow', function (e) {
+      if (!e.persisted) return;
+      Array.prototype.forEach.call(document.querySelectorAll('[data-submit]'), function (b) { b.disabled = false; b.removeAttribute('aria-busy'); });
+    });
+  })();
+</script>
+</body>
+</html>
