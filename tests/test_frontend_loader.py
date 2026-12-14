@@ -86,7 +86,7 @@ def test_only_document_navigations_are_intercepted(app_env, dest, mode):
     assert LOADER_MARK not in r.text
 
 
-@pytest.mark.parametrize("path", ["/discover", "/find-buyers-on-reddit", "/robots.txt", "/sitemap.xml", "/api/health/ready", "/chats",
+@pytest.mark.parametrize("path", ["/discover", "/find-buyers-on-reddit", "/get-leads", "/robots.txt", "/sitemap.xml", "/api/health/ready", "/chats",
                                   "/api/me/usage", "/api/billing/status", "/api/billing/portal", "/chat/abc/stream?topic_key=x",
                                   "/auth/google/login", "/auth/google/callback", "/logout", "/chat/abc/stream/", "/favicon.ico"])
 def test_everything_else_is_never_intercepted_even_for_a_browser_navigation(app_env, path):
@@ -98,7 +98,7 @@ def test_everything_else_is_never_intercepted_even_for_a_browser_navigation(app_
 @pytest.mark.parametrize("method,path", [("POST", "/search"), ("POST", "/login"), ("POST", "/signup"), ("POST", "/logout"),
                                          ("POST", "/chats/new"), ("POST", "/chat/abc/cancel"), ("POST", "/chat/abc/delete"),
                                          ("POST", "/api/billing/checkout"), ("POST", "/webhooks/lemonsqueezy"),
-                                         ("POST", "/webhooks/resend"), ("POST", "/leads/find"), ("PUT", "/"), ("DELETE", "/billing/upgrade")])
+                                         ("POST", "/webhooks/resend"), ("POST", "/leads/find"), ("POST", "/get-leads/start"), ("PUT", "/"), ("DELETE", "/billing/upgrade")])
 def test_non_get_requests_are_never_intercepted(app_env, method, path):
     idx, _r, _d = app_env
     r = _client(idx).request(method, path, headers=NAV, follow_redirects=False)
