@@ -13,6 +13,13 @@ os.environ.setdefault("CREDIT_ENFORCEMENT_DISABLED", "true")
 # suite runs with the gate off unless a test switches it on (tests/test_guest_gate.py does, explicitly).
 os.environ.setdefault("GUEST_SEARCH_LIMIT", "0")
 
+# Several fixtures replace sys.modules["httpx"] with a stub. starlette.testclient imports httpx the first time it is
+# imported, so when it was first imported inside such a window (a module run on its own) it failed with
+# "module 'httpx' has no attribute 'Response'". Importing it once, with the real httpx, makes every module run alone.
+try:
+    import starlette.testclient  # noqa: F401
+except Exception:  # httpx / starlette missing: the tests that need them skip or fail on their own
+    pass
 
 import pytest  # noqa: E402
 
