@@ -1,0 +1,22 @@
+DELETE FROM THE REPOSITORY ROOT ON GITHUB (do this by hand; the ZIP does not delete anything)
+
+These eight files were uploaded to the repository root by commits 978f70e5, 9378294c, 0def4793, e9174822, c972ed2d, 54738370, e26cb143
+(the seven numbered files) and 9eb039fe (the work-log README, which also overwrote the project README). Their corrected versions are in
+docs/work-logs/2026-12-14/ in this ZIP.
+
+  01-repository-updates.md
+  02-get-leads-and-lead-system.md
+  03-frontend-loader-investigation.md
+  04-html-parsing-security-fix.md
+  05-testing-and-audit-results.md
+  06-pending-work-and-next-steps.md
+  07-change-history.md
+
+The eighth item is NOT a delete: the root README.md must be REPLACED (not deleted) by the README.md in this ZIP, which is the original
+project README restored from commit de5a0188 (436 lines). The work-log README now lives at docs/work-logs/2026-12-14/README.md.
+
+Upload order that avoids a broken state:
+  1. Upload docs/work-logs/2026-12-14/*, README.md (replace) and CHANGELOG.txt (replace).
+  2. Delete the seven root files listed above.
+
+Do not delete CHANGELOG.txt or any other file. Nothing else in the repository is changed by this ZIP.
