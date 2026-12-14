@@ -126,7 +126,15 @@ def leads_profile(request: Request, saved: int = 0):
     if not owner:
         return _need_login(request)
     profile = _profiles().get(owner)
-    return _render(request, "leads_profile.html", user, nav="profile", profile=profile, form=_form_values(profile), errors={}, saved=bool(saved))
+    form = _form_values(profile)
+    if not profile:
+        try:                                                     # address pasted on the public /get-leads page (never fetched there)
+            pending = request.session.get("pending_website")
+        except Exception:
+            pending = None
+        if isinstance(pending, str) and pending and not form.get("website"):
+            form["website"] = pending
+    return _render(request, "leads_profile.html", user, nav="profile", profile=profile, form=form, errors={}, saved=bool(saved))
 
 
 def _form_values(profile):
@@ -173,6 +181,10 @@ async def leads_profile_save(request: Request):
             errors = {"business_name": "We could not read your website. Please enter your business name."}
             return _render(request, "leads_profile.html", user, status_code=422, nav="profile", profile=existing, form=form, errors=errors, saved=False)
     await run_in_threadpool(_profiles().save, owner, profile)
+    try:
+        request.session.pop("pending_website", None)
+    except Exception:
+        pass
     return RedirectResponse("/leads/profile?saved=1" if existing else "/leads/find", status_code=303)
 
 
