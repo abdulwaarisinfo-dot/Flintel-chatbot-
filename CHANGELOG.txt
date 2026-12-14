@@ -1,0 +1,246 @@
+FLINTEL - CRITICAL FIX: quadratic regex (ReDoS) in business_profile.extract_website_facts
+Not committed, pushed or deployed. Only the two files below changed; nothing else in the repository is touched.
+
+ROOT CAUSE
+  The website text was read with lazy regexes (_TITLE, _HEAD, _SCRIPT, _META_DESC*). Repeated unclosed tags make them quadratic
+  (measured: "<h1>" x 20,000 = 6 s, x 50,000 = 53 s) and `re` holds the GIL, so one hostile page froze the whole worker.
+  Caller: analyze_website() (-> lead_routes.leads_profile_save). The page is chosen by the signed-in user.
+
+FILES
+  MOD  business_profile.py                  the "website understanding" section only (one contiguous hunk); everything else unchanged
+  NEW  tests/test_business_profile_html.py  25 tests
+
+WHAT CHANGED
+  - html.parser.HTMLParser replaces the regexes. Input is cut to MAX_HTML_CHARS = 300,000 BEFORE parsing, fed in 16 KB chunks,
+    with a 2 s wall-clock budget (partial facts are used if it is exceeded; a parser exception also returns what was read).
+  - Bounds: title 160, description 300, heading 140 chars, 12 headings, excerpt 1500 chars; text buffers are capped while reading.
+  - Same return structure {"title","description","headings","text_excerpt"}; same callers; no new imports at module level.
+  - script / style / noscript content is skipped; entities decoded once; a tag counts as one space.
+
+DELIBERATE BEHAVIOUR DIFFERENCES (found by comparing old and new on 14 realistic pages: 11 identical, 3 differ)
+  1. meta description: the FIRST description meta wins, in either attribute order (the old code preferred name-before-content over document order).
+  2. headings inside HTML comments and inside script strings are no longer collected, and "-->" no longer leaks into the excerpt (old bugs).
+  3. an unclosed <h1>/<h2> keeps what was read (old: dropped); an unclosed <title> is still not used (as before).
+  4. an unclosed <script>/<noscript> hides the rest of the page, as in a browser (old: kept the text).
+  5. On Python 3.13.x, <title> content is raw text, so "<title>a<b>c</b></title>" gives "a<b>c</b>" (old: "a c"). Harmless (escaped on output).
+
+PYTHON COMPATIBILITY (what was verified, and what was not)
+  Repository declares no runtime file; FLINTEL_STAGING_AUTHORIZATION_CHECKLIST.md says Render PYTHON_VERSION 3.12.x.
+  Verified by running: the 25 new tests pass on Python 3.11.18, 3.12.3 and 3.13.18; 21 adversarial inputs at 300 KB (whole and chunked)
+  took at most 0.31 s on each. NOT verified: the exact production patch release. 3.12.3 predates the CVE-2025-6069 fix and was still
+  linear on every input I tried, but I did not reproduce that CVE's specific trigger, so the input cap and time budget are the real guard.
+
+TESTS
+  new file: 25 passed (also 25/25 on 3.11.18 and 3.12.3 through a stub runner without pytest)
+  hostile inputs run in a subprocess with a 120 s hard timeout: the OLD regex implementation does not finish that batch in 60 s,
+  so a regression fails the test instead of hanging the suite.
+  tests/test_lead_mvp.py: 83 passed. Related lead/SEO/discover suites: 455 passed, 1 skipped.
+  full suite: 52 failed, 6471 passed, 81 skipped, 10 xfailed, 3 errors.
+    pre-existing (clean origin/main baseline): 41 failed + 3 collection errors - unchanged
+    already known, unrelated to this change: 11 failures in tests/test_frontend_loader.py (the loader is not registered in index.py on main)
+    NEW failures caused by this change: none. Passed count rose by exactly the 25 new tests (6446 -> 6471).
+
+EXACT DIFF of business_profile.py against origin/main:
+diff --git a/business_profile.py b/business_profile.py
+index 4e5b8b8f..b46c0a79 100644
+--- a/business_profile.py
++++ b/business_profile.py
+@@ -110,29 +110,175 @@ def derive_terms(user: dict) -> dict:
+ 
+ 
+ # ── website understanding (deterministic) ─────────────────────────────────────────────────────────────────────────────────
+-_TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
+-_META_DESC = re.compile(r"<meta[^>]+name=[\"']description[\"'][^>]*content=[\"'](.*?)[\"']", re.I | re.S)
+-_META_DESC2 = re.compile(r"<meta[^>]+content=[\"'](.*?)[\"'][^>]*name=[\"']description[\"']", re.I | re.S)
+-_HEAD = re.compile(r"<h([12])[^>]*>(.*?)</h\1>", re.I | re.S)
+-_SCRIPT = re.compile(r"<(script|style|noscript)[^>]*>.*?</\1>", re.I | re.S)
+-_TAG = re.compile(r"<[^>]+>")
+-
+-
+-def extract_website_facts(html: str) -> dict:
+-    """Facts that are literally on the page: title, meta description, h1/h2 headings and a text excerpt. Nothing is inferred."""
+-    html = str(html or "")
+-    title = _clean(_TAG.sub(" ", (_TITLE.search(html) or [None, ""])[1]), 160)
+-    m = _META_DESC.search(html) or _META_DESC2.search(html)
+-    description = _clean(m.group(1), 300) if m else ""
+-    headings = []
+-    for _lvl, inner in _HEAD.findall(html):
+-        h = _clean(_TAG.sub(" ", inner), 140)
+-        if h and h not in headings:
+-            headings.append(h)
+-        if len(headings) >= 12:
+-            break
+-    text = _clean(_TAG.sub(" ", _SCRIPT.sub(" ", html)), 1500)
+-    return {"title": title, "description": description, "headings": headings, "text_excerpt": text}
++# The page is attacker-controlled (the user supplies the URL), so it is read with html.parser.HTMLParser, never with lazy regexes: regexes of the
++# form `<h1>(.*?)</h1>` are QUADRATIC on repeated unclosed tags, and `re` holds the GIL, so one hostile page used to freeze the whole worker.
++# Every bound below is applied BEFORE or WHILE parsing, so the cost is linear in a capped input.
++MAX_HTML_CHARS = 300_000          # the input is cut here before it is parsed
++PARSE_CHUNK = 16_384              # fed in chunks so a wall-clock budget can be checked between them
++PARSE_BUDGET_SECONDS = 2.0        # when exceeded, what has been read so far is used (never an exception)
++MAX_TITLE, MAX_DESCRIPTION, MAX_HEADING, MAX_HEADINGS, MAX_EXCERPT = 160, 300, 140, 12, 1500
++_MAX_RAW_SMALL = 2_000            # raw characters kept while reading ONE title or heading
++_MAX_RAW_EXCERPT = 12_000         # raw characters kept for the text excerpt (the excerpt itself is cut to MAX_EXCERPT after decoding)
++_SKIP_TAGS = frozenset({"script", "style", "noscript"})
++_HEADING_TAGS = frozenset({"h1", "h2"})
++
++
++class _Collector:
++    """A bounded text buffer. Whitespace is collapsed as it is added (so indentation cannot use up the bound), tags act as a single space, and
++    nothing is kept once `limit` raw characters are held. All operations are O(length of what is added)."""
++
++    def __init__(self, limit: int):
++        self.limit, self.parts, self.size, self._space = limit, [], 0, True
++
++    def add(self, raw: str):
++        if self.size >= self.limit:
++            return
++        t = _WS.sub(" ", raw[:self.limit])
++        if self._space:
++            t = t.lstrip(" ")
++        if t:
++            self.parts.append(t)
++            self.size += len(t)
++            self._space = t.endswith(" ")
++
++    def sep(self):
++        if not self._space and self.size < self.limit:
++            self.parts.append(" ")
++            self.size += 1
++            self._space = True
++
++    def text(self, limit: int) -> str:
++        return _clean("".join(self.parts), limit)
++
++
++def _facts_parser_class():
++    from html.parser import HTMLParser
++
++    class _FactsParser(HTMLParser):
++        """Collects the title, the meta description, h1/h2 headings and a bounded text excerpt. Never recurses (nesting is not tracked beyond a
++        counter), never keeps more than the bounds above. Entities are kept as written (convert_charrefs=False) and decoded once by `_clean`,
++        and a tag counts as one space, exactly like the regex version it replaces."""
++
++        def __init__(self):
++            super().__init__(convert_charrefs=False)
++            self.title, self.description, self.headings = "", None, []
++            self._skip = 0                                  # >0 while inside script / style / noscript
++            self._excerpt = _Collector(_MAX_RAW_EXCERPT)
++            self._title, self._title_done = None, False     # a _Collector while a <title> is open
++            self._heading_tag, self._heading = None, None
++
++        # -- text --
++        def _text(self, raw: str):
++            if self._skip:
++                return
++            self._excerpt.add(raw)
++            if self._title is not None:
++                self._title.add(raw)
++            if self._heading is not None:
++                self._heading.add(raw)
++
++        def handle_data(self, data):
++            self._text(data)
++
++        def handle_entityref(self, name):
++            self._text(f"&{name};")
++
++        def handle_charref(self, name):
++            self._text(f"&#{name};")
++
++        def _boundary(self):
++            self._excerpt.sep()
++            if self._title is not None:
++                self._title.sep()
++            if self._heading is not None:
++                self._heading.sep()
++
++        # -- structure --
++        def _finish_heading(self):
++            if self._heading is None:
++                return
++            h = self._heading.text(MAX_HEADING)
++            self._heading_tag, self._heading = None, None
++            if h and h not in self.headings and len(self.headings) < MAX_HEADINGS:
++                self.headings.append(h)
++
++        def handle_starttag(self, tag, attrs):
++            self._boundary()
++            if tag in _SKIP_TAGS:
++                self._skip += 1
++                return
++            if self._skip:
++                return
++            if tag == "meta":
++                if self.description is None:
++                    d = {k.lower(): (v or "") for k, v in attrs}
++                    if d.get("name", "").strip().lower() == "description" and "content" in d:
++                        self.description = _clean(d["content"], MAX_DESCRIPTION)
++            elif tag == "title":
++                if not self._title_done and self._title is None:
++                    self._title = _Collector(_MAX_RAW_SMALL)
++            elif tag in _HEADING_TAGS:
++                self._finish_heading()                      # a new h1/h2 ends an unclosed one (as a browser does)
++                self._heading_tag, self._heading = tag, _Collector(_MAX_RAW_SMALL)
++
++        def handle_startendtag(self, tag, attrs):
++            if tag in _SKIP_TAGS:
++                self._boundary()
++                return                                      # "<script/>" has no content to skip
++            self.handle_starttag(tag, attrs)
++            if tag in _HEADING_TAGS:
++                self._finish_heading()
++            elif tag == "title":
++                self._title = None
++
++        def handle_endtag(self, tag):
++            self._boundary()
++            if tag in _SKIP_TAGS:
++                self._skip = max(0, self._skip - 1)
++                return
++            if self._skip:
++                return
++            if tag == "title" and self._title is not None:
++                self.title = self._title.text(MAX_TITLE)
++                self._title, self._title_done = None, True
++            elif tag == self._heading_tag:
++                self._finish_heading()
++
++        def finish(self):
++            """End of input: an unclosed heading keeps what was read; an unclosed <title> is NOT used (a title needs its closing tag, as before)."""
++            self._finish_heading()
++
++        @property
++        def excerpt(self):
++            return self._excerpt.text(MAX_EXCERPT)
++
++    return _FactsParser
++
++
++def extract_website_facts(html: str, _clock=None) -> dict:
++    """Facts that are literally on the page: title, meta description, h1/h2 headings and a text excerpt. Nothing is inferred. Linear in a
++    capped input (MAX_HTML_CHARS), with a wall-clock budget; malformed, unclosed, nested or hostile markup returns what was readable and
++    never raises. `_clock` is a test hook (a monotonic-seconds callable)."""
++    import time
++    clock = _clock or time.monotonic
++    html = html if isinstance(html, str) else str(html or "")
++    html = html[:MAX_HTML_CHARS]
++    parser = _facts_parser_class()()
++    deadline = clock() + PARSE_BUDGET_SECONDS
++    try:
++        for i in range(0, len(html), PARSE_CHUNK):
++            if clock() > deadline:
++                break
++            parser.feed(html[i:i + PARSE_CHUNK])
++        else:
++            parser.close()
++    except Exception:                          # an HTMLParser bug on some Python patch levels: use what was read so far
++        pass
++    try:
++        parser.finish()
++    except Exception:
++        pass
++    return {"title": parser.title, "description": parser.description or "", "headings": parser.headings, "text_excerpt": parser.excerpt}
+ 
+ 
+ def analyze_website(url: str, fetch=None) -> dict:
