@@ -18,10 +18,11 @@ import logging
 import os
 import threading
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import ai_profile
 import business_profile
+import config
 import funnel
 import guest_report
 import lead_connectors
@@ -35,6 +36,15 @@ SOURCE_DEADLINE = 30.0
 MAX_STORED_LEADS = 50
 SURFACED = ("High potential", "Relevant")
 HEARTBEAT_MIN_SECONDS = 2.0        # the lease is renewed every max(this, lease / 3) seconds
+
+
+def max_queries() -> int:
+    """Search queries each source gets from one guest report (the signed-in lead flow keeps its own 6). Default 12, which is Hacker News's own
+    hard cap (hackernews_live.MAX_QUERIES); GUEST_REPORT_MAX_QUERIES=6 restores the old number."""
+    try:
+        return max(1, min(12, int(os.getenv("GUEST_REPORT_MAX_QUERIES", "12"))))
+    except ValueError:
+        return 12
 
 
 def _max_jobs() -> int:
@@ -79,7 +89,7 @@ def _tally(leads):
 
 # ── dependencies (injectable) ────────────────────────────────────────────────────────────────────────────────────
 class Deps:
-    def __init__(self, store=None, analyze=None, build_ai=None, scan=None, connectors=None, track=None, now=None):
+    def __init__(self, store=None, analyze=None, build_ai=None, scan=None, connectors=None, track=None, now=None, probe=None):
         self.store = store
         self.analyze = analyze or business_profile.analyze_website
         self.build_ai = build_ai or ai_profile.build_profile
@@ -87,6 +97,7 @@ class Deps:
         self.connectors = connectors or default_connectors
         self.track = track or funnel.track
         self.now = now or (lambda: datetime.now(timezone.utc))
+        self.probe = probe or default_probe
 
 
 def default_connectors():
@@ -94,6 +105,59 @@ def default_connectors():
     import lead_routes
     keys = [s["key"] for s in lead_connectors.available_sources()]
     return keys, lead_routes._default_connectors(keys)
+
+
+# ── why a source returned nothing (recorded on the report; changes no behaviour) ────────────────────────────────────────
+PROBE_MAX_MS = 3000
+
+
+def default_probe(since_days: int, now) -> str:
+    """READ-ONLY, three bounded find_one calls on the primary stored-posts collection (the one the guest search reads): "no_vectors" when no post
+    has an embedding, "none_in_window" when none does inside the window, "dates_not_datetime" when the only embedded posts have numeric dates (the
+    search compares datetimes, so those can never match), else "has_candidates". Raises on any database problem; the caller records "unknown"."""
+    import database
+    import timerange
+    coll = database.signals_collection
+    emb = {"embedding": {"$exists": True, "$ne": None}}
+    if coll.find_one(emb, {"_id": 1}, max_time_ms=PROBE_MAX_MS) is None:
+        return "no_vectors"
+    window = {"created_utc": {"$gte": now - timedelta(days=since_days), "$lt": now + timerange.FUTURE_TOLERANCE}}
+    if coll.find_one({"$and": [emb, window]}, {"_id": 1}, max_time_ms=PROBE_MAX_MS) is not None:
+        return "has_candidates"
+    if coll.find_one({"$and": [emb, {"created_utc": {"$type": "number"}}]}, {"_id": 1}, max_time_ms=PROBE_MAX_MS) is not None:
+        return "dates_not_datetime"
+    return "none_in_window"
+
+
+def source_reason(src: dict, probe, now, key_present: bool = None):
+    """A short code saying why a source returned no posts, or None when it returned some. Never raises."""
+    try:
+        if int(src.get("retrieved") or 0) > 0:
+            return None
+        state, detail = src.get("state"), str(src.get("detail") or "")
+        if state == "failed":
+            return "timed_out" if detail.startswith("The search did not finish") else "source_failed"
+        if state == "unavailable":
+            return "rate_limited_or_unavailable"
+        if state == "not_searched":
+            return "not_searched"
+        if state not in ("searched", "partial"):
+            return "unconfirmed"
+        if src.get("key") == "reddit":
+            if key_present is None:
+                key_present = bool(getattr(config, "OPENAI_API_KEY", ""))
+            if not key_present:
+                return "no_embedding_key"               # the stored posts are searched by embedding; without a key nothing can be compared
+            try:
+                found = probe(SCAN_DAYS, now)
+            except Exception as exc:
+                log.warning("guest report source probe failed (%s)", type(exc).__name__)
+                return "unknown"
+            return {"no_vectors": "no_vectors", "none_in_window": "none_in_window", "dates_not_datetime": "dates_not_datetime",
+                    "has_candidates": "no_matches"}.get(found, "unknown")
+        return "no_matches"
+    except Exception:
+        return "unknown"
 
 
 def _cost_estimate(model, usage):
@@ -173,7 +237,15 @@ def run(report_id: str, deps: Deps = None) -> bool:
         keys, connectors = d.connectors()
         if not connectors:
             return _fail(d, doc, worker, "no_sources")
+        cap = max_queries()
+        for c in connectors:                                # this report's connectors only; the signed-in flow's instances keep 6
+            try:
+                c.max_queries = cap
+            except Exception:
+                pass
         profile = build_scan_profile(built["ai"])
+        if built["ai"].get("buyer_phrases"):                # kept off build_scan_profile so a claimed account's stored profile never carries them
+            profile["ai"]["buyer_phrases"] = list(built["ai"]["buyer_phrases"])
         scan = d.scan(profile, connectors, since_days=SCAN_DAYS, source_deadline=SOURCE_DEADLINE)
         store.set_stage(report_id, worker, "searching", "done", d.now())
         if lost.is_set():
@@ -187,12 +259,19 @@ def run(report_id: str, deps: Deps = None) -> bool:
         counts = {"qualified": len(passed), "high_potential": labels_q.get("High potential", 0), "scanned_leads": len(all_leads),
                   "retrieved": (scan.get("counts") or {}).get("retrieved", 0), "label_counts_all": labels_all, "label_counts_qualified": labels_q,
                   "source_mix": sources_q, "coverage_status": (scan.get("coverage") or {}).get("status"),
-                  "sources": [{"key": c["key"], "label": c["label"], "state": c["state"], "retrieved": c.get("retrieved", 0)}
-                              for c in (scan.get("coverage") or {}).get("sources", []) if isinstance(c, dict) and {"key", "label", "state"} <= set(c)]}
+                  "sources": []}
+        for c in (scan.get("coverage") or {}).get("sources", []):
+            if isinstance(c, dict) and {"key", "label", "state"} <= set(c):
+                row = {"key": c["key"], "label": c["label"], "state": c["state"], "retrieved": c.get("retrieved", 0)}
+                reason = source_reason(c, d.probe, d.now())
+                if reason:
+                    row["reason"] = reason                  # why this source gave nothing: no_embedding_key, no_vectors, none_in_window, no_matches, ...
+                counts["sources"].append(row)
         usage = dict(built.get("usage") or {"input_tokens": 0, "output_tokens": 0})
         usage.update(calls=built.get("attempts", 0), cost_estimate_usd=_cost_estimate(built.get("model"), usage))
-        log.info("guest report %s quality: scanned=%s qualified=%s labels_all=%s labels_qualified=%s sources=%s understanding=%s",
-                 report_id[:8], len(all_leads), len(passed), labels_all, labels_q, sources_q, built["mode"])
+        log.info("guest report %s quality: scanned=%s qualified=%s labels_all=%s labels_qualified=%s sources=%s understanding=%s source_reasons=%s",
+                 report_id[:8], len(all_leads), len(passed), labels_all, labels_q, sources_q, built["mode"],
+                 {x["key"]: x.get("reason") for x in counts["sources"] if x.get("reason")})
         store.set_stage(report_id, worker, "ranking", "done", d.now())
         ok = store.finish(report_id, worker, {
             "ai": {"profile": built["ai"], "mode": built["mode"], "label": built.get("label"), "model": built.get("model"),
