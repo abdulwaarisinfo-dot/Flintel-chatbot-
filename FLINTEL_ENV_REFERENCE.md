@@ -62,6 +62,21 @@ Generated from the code on branch `feature/search-modes-universal-intelligence`:
 | `HN_FETCH_TIMEOUT_SECONDS` | 7 Search integrations | Overall deadline of one Hacker News fetch | No | `12` | default 12 | none | no |
 | `HN_HITS_PER_PAGE` | 7 Search integrations | Hits per page | No | `50` | default | none | no |
 | `HN_MAX_PAGES_PER_KEYWORD` | 7 Search integrations | Pages per keyword | No | `3` | default | none | no |
+| `GUEST_REPORTS_ENABLED` | 7 Search integrations | KILL SWITCH of the guest lead report on /get-leads. False: the hero form behaves exactly as before (session + redirect to /leads/profile) and nothing new runs. Also off, with a log line, when the salt below is missing | No | `false` | false until Phase 2 (the report page) ships | none off; PAID (model) + DB writes on | no |
+| `GUEST_REPORT_IP_SALT` | 7 Search integrations | REQUIRED when the report is enabled (>= 16 characters): secret salt of the IP and funnel hashes. Never log or commit it | Yes when enabled | unset | set a long random value | none | YES |
+| `GUEST_REPORT_LLM_ENABLED` | 7 Search integrations | Use the model to understand the business. False: only the deterministic "basic understanding" (no model call) | No | `true` | default | PAID when true | no |
+| `GUEST_REPORT_LLM_TIMEOUT_SECONDS` | 7 Search integrations | Per-call timeout of the profile model call (1-60); one retry | No | `20` | default | none | no |
+| `GUEST_REPORT_LLM_MAX_TOKENS` | 7 Search integrations | Visible output token cap of the profile call (100-2000); LLM_REASONING_HEADROOM is added | No | `700` | default | PAID | no |
+| `GUEST_REPORT_GUEST_DAILY_LIMIT` | 7 Search integrations | Reports per guest cookie per UTC day | No | `3` | default | bounds cost | no |
+| `GUEST_REPORT_IP_DAILY_LIMIT` | 7 Search integrations | Reports per salted-hash of client IP per UTC day | No | `10` | default | bounds cost | no |
+| `GUEST_REPORT_GLOBAL_DAILY_CAP` | 7 Search integrations | New (non-cached) reports per UTC day, all visitors | No | `100` | default | bounds cost | no |
+| `GUEST_REPORT_VALID_DAYS` | 7 Search integrations | How long a report link works | No | `7` | default | none | no |
+| `GUEST_REPORT_RETENTION_DAYS` | 7 Search integrations | Days after creation when a TTL index physically deletes the row (never less than the validity) | No | `30` | default | none | no |
+| `GUEST_REPORT_CACHE_HOURS` | 7 Search integrations | A finished report for the same domain is copied instead of re-run (0 = off) | No | `24` | default | saves cost | no |
+| `GUEST_REPORT_LEASE_SECONDS` | 7 Search integrations | Lease of the running job (a lapsed lease marks the report failed) | No | `60` | default | none | no |
+| `GUEST_REPORT_QUEUE_SECONDS` | 7 Search integrations | A report still queued after this long is marked failed | No | `120` | default | none | no |
+| `GUEST_REPORT_MAX_JOBS` | 7 Search integrations | Report jobs running at once per process (1-32) | No | `4` | default | bounds load | no |
+| `GUEST_FREE_LEADS` | 7 Search integrations | Leads a guest sees in part on the report page (used from Phase 2) | No | `3` | default | none | no |
 | `RAPIDAPI_GOOGLE_HOST` | 7 Search integrations | Paid Google-discovery host | No | `google-search116.p.rapidapi.com` | UNSET | PAID | no |
 | `RAPIDAPI_KEY` | 7 Search integrations | Paid Google-discovery service key | No | unset | UNSET | PAID | YES |
 | `RECENT_DEFAULT_WINDOW_DAYS` | 7 Search integrations | Default recency window | No | `30` | default 30 | none | no |
