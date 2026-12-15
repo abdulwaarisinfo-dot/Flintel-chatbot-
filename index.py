@@ -2965,6 +2965,10 @@ import lead_routes  # (LEAD MVP) the lead-generation pages: /leads ...
 app.include_router(lead_routes.router)
 import get_leads_routes  # public landing page /get-leads (static render; URL handoff via the session)
 app.include_router(get_leads_routes.router)
+import report_routes  # (GUEST REPORT) /report/{id}/status; nothing here runs unless GUEST_REPORTS_ENABLED is true and the report row exists
+app.include_router(report_routes.router)
+import onboarding_routes
+app.include_router(onboarding_routes.router)
 
 if __name__ == "__main__":
     import uvicorn
