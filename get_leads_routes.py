@@ -22,6 +22,7 @@ from index import get_anon_id, log, templates
 from routes import _SEO_CACHE, _client_ip, _site_base_url
 
 router = APIRouter()
+guest_report.readiness()          # logs, once at start-up, a switched-on-but-misconfigured feature (variable NAME only), so it shows in the deploy log
 
 PENDING_KEY = "pending_website"          # session key read by lead_routes.leads_profile and cleared by leads_profile_save
 FORM_IDS = ("hero", "cta")               # the page has the same form twice; this says which one an error belongs to
@@ -67,40 +68,87 @@ async def get_leads_start(request: Request):
     return RedirectResponse("/leads/profile", status_code=303)
 
 
-def _start_guest_report(request: Request, website: str, form_id: str, raw: str):
-    """(GUEST REPORT) Returns a Response when a guest report was started (303 to /report/{id}) or refused by a limit (429), or None when the
-    feature is off or cannot run safely - the caller then does exactly what it always did (session + redirect to /leads/profile).
-    Nothing here fetches the URL: the report job does, on its own thread, through safe_fetch."""
-    if not guest_report.active():
-        return None
+UNAVAILABLE_TEXT = "We couldn't start your report right now. Please try again in a minute."
+_RETRY = {"Retry-After": "30"}
+
+
+def _unavailable(request: Request, *, form_id: str = "", value: str = "", describe=None):
+    """A recoverable 503 for the visitor: the form stays filled, the text is fixed (no stack trace, no setting names, no addresses). The reason is in
+    the server log, where each failure class has its own message. `describe` = (text, place) when it was the no-website form."""
+    if describe is not None:
+        ctx = _context(request, describe_value=describe[0], describe_location=describe[1], describe_error=UNAVAILABLE_TEXT)
+    else:
+        ctx = _context(request, form_id=form_id, value=value, error=UNAVAILABLE_TEXT)
+    return templates.TemplateResponse(request, "get-leads.html", ctx, status_code=503, headers=dict(_NO_STORE, **_RETRY))
+
+
+def _guest_runtime(request: Request, **form):   # form: the kwargs _unavailable needs
+    """-> (store, None) when guest reports can run, (None, None) when they are OFF on purpose (the old behaviour is intended), or (None, response) when
+    they are switched ON but cannot run: that is an error to show, never a reason to quietly send the visitor down the old flow."""
+    state, reason = guest_report.readiness()
+    if state == "disabled":
+        return None, None
+    if state == "misconfigured":
+        log.error("get-leads: guest report refused - configuration error (%s)", reason)
+        return None, _unavailable(request, **form)
     store = guest_report.default_store()
-    if store is None:                                              # indexes missing / database unavailable: fail closed to the old behaviour
+    if store is None:
+        err = guest_report.store_error or {}
+        log.error("get-leads: guest report refused - storage unavailable (stage=%s, %s)", err.get("stage", "unknown"), err.get("type", "unknown"))
+        return None, _unavailable(request, **form)
+    return store, None
+
+
+def _start_guest_report(request: Request, website: str, form_id: str, raw: str):
+    """(GUEST REPORT) Returns None ONLY when the feature is switched off (GUEST_REPORTS_ENABLED not true): the caller then does what it always did
+    (session + redirect to /leads/profile). When the feature is on it always returns a Response: 303 to /report/{id} (a new, reused or cached report),
+    429 for a limit, or 503 for a configuration/storage/creation/job failure (each logged under its own message). Nothing here fetches the URL:
+    the report job does, on its own thread, through safe_fetch."""
+    store, refused = _guest_runtime(request, form_id=form_id, value=raw[:300])
+    if refused is not None:
+        return refused
+    if store is None:
         return None
+    domain = guest_report.domain_of(website)
+    if not domain:                                                  # normalize_website_url accepted it but no host could be taken: same inline error
+        return templates.TemplateResponse(request, "get-leads.html", _context(request, form_id=form_id, value=raw[:300], error=ERROR_TEXT),
+                                          status_code=422, headers=_NO_STORE)
     try:
-        domain = guest_report.domain_of(website)
-        if not domain:
-            return None
         guest = get_anon_id(request)
         ip_hash = guest_report.hash_value("ip", _client_ip(request))      # the raw address is never stored or logged
         funnel.track("url_submitted", None, guest)
+        again = store.find_inflight(guest, domain)
+        if again:                                                   # double click / second tab: the same report, no second one, no second count
+            return RedirectResponse(f"/report/{again['report_id']}", status_code=303)
         cached = store.find_cached(domain)
         ok, reason = store.claim_limits(guest, ip_hash, count_global=cached is None)
-        if not ok:
-            return templates.TemplateResponse(
-                request, "get-leads.html",
-                _context(request, form_id=form_id, value=raw[:300], error=guest_report.LIMIT_MESSAGES[reason]),
-                status_code=429, headers=_NO_STORE)
+    except Exception as exc:
+        log.error("get-leads: guest report could not be checked (%s) - database error before creation", type(exc).__name__)
+        return _unavailable(request, form_id=form_id, value=raw[:300])
+    if not ok:
+        return templates.TemplateResponse(
+            request, "get-leads.html", _context(request, form_id=form_id, value=raw[:300], error=guest_report.LIMIT_MESSAGES[reason]),
+            status_code=429, headers=_NO_STORE)
+    try:
         if cached:
             doc = store.clone(cached, guest)
             funnel.track("report_started", doc["report_id"], guest)
             funnel.track("report_finished", doc["report_id"], guest)
-        else:
-            doc = store.create(guest, "url", domain=domain)
-            report_job.start(doc["report_id"])
-        return RedirectResponse(f"/report/{doc['report_id']}", status_code=303)
+            return RedirectResponse(f"/report/{doc['report_id']}", status_code=303)
+        doc = store.create(guest, "url", domain=domain)
     except Exception as exc:
-        log.warning(f"get-leads: guest report could not start ({type(exc).__name__}); using the sign-in handoff")
-        return None
+        log.error("get-leads: guest report creation failed (%s)", type(exc).__name__)
+        return _unavailable(request, form_id=form_id, value=raw[:300])
+    try:
+        report_job.start(doc["report_id"])
+    except Exception as exc:
+        log.error("get-leads: the report job could not be started (%s); report %s marked failed", type(exc).__name__, doc["report_id"][:8])
+        try:
+            store.fail(doc["report_id"], None, "never_started")
+        except Exception:
+            pass
+        return _unavailable(request, form_id=form_id, value=raw[:300])
+    return RedirectResponse(f"/report/{doc['report_id']}", status_code=303)
 
 
 DESCRIBE_ERROR = "Describe what you sell in a sentence, for example: we make invoicing software for freelancers."
@@ -110,15 +158,16 @@ MIN_DESCRIPTION = 10
 @router.post("/get-leads/describe", include_in_schema=False)
 async def get_leads_describe(request: Request):
     """(GUEST REPORT) The no-website path: one line about the business plus an optional place. Creates a description-based report. NOTHING is
-    fetched (there is no URL). Off (flag false / unsafe) = back to the landing page, nothing stored."""
-    if not guest_report.active():
-        return RedirectResponse("/get-leads", status_code=303)
-    store = guest_report.default_store()
-    if store is None:
-        return RedirectResponse("/get-leads", status_code=303)
+    fetched (there is no URL). Switched off = back to the landing page, nothing stored (the option is not shown then). Switched on but unable to
+    run = the same recoverable 503 as the URL form."""
     form = await request.form()
     text = " ".join(str(form.get("description") or "").split())[:300]
     place = " ".join(str(form.get("location") or "").split())[:80]
+    store, refused = _guest_runtime(request, describe=(text, place))
+    if refused is not None:
+        return refused
+    if store is None:
+        return RedirectResponse("/get-leads", status_code=303)
     if len(text) < MIN_DESCRIPTION:
         return templates.TemplateResponse(request, "get-leads.html",
                                           _context(request, describe_value=text, describe_location=place, describe_error=DESCRIBE_ERROR),
@@ -128,16 +177,28 @@ async def get_leads_describe(request: Request):
         ip_hash = guest_report.hash_value("ip", _client_ip(request))
         funnel.track("description_submitted", None, guest)
         ok, reason = store.claim_limits(guest, ip_hash, count_global=True)
-        if not ok:
-            return templates.TemplateResponse(request, "get-leads.html",
-                                              _context(request, describe_value=text, describe_location=place, describe_error=guest_report.LIMIT_MESSAGES[reason]),
-                                              status_code=429, headers=_NO_STORE)
-        doc = store.create(guest, "description", description=(text + (f" Based in {place}." if place else "")))
-        report_job.start(doc["report_id"])
-        return RedirectResponse(f"/report/{doc['report_id']}", status_code=303)
     except Exception as exc:
-        log.warning(f"get-leads: description report could not start ({type(exc).__name__})")
-        return RedirectResponse("/get-leads", status_code=303)
+        log.error("get-leads: description report could not be checked (%s) - database error before creation", type(exc).__name__)
+        return _unavailable(request, describe=(text, place))
+    if not ok:
+        return templates.TemplateResponse(request, "get-leads.html",
+                                          _context(request, describe_value=text, describe_location=place, describe_error=guest_report.LIMIT_MESSAGES[reason]),
+                                          status_code=429, headers=_NO_STORE)
+    try:
+        doc = store.create(guest, "description", description=(text + (f" Based in {place}." if place else "")))
+    except Exception as exc:
+        log.error("get-leads: description report creation failed (%s)", type(exc).__name__)
+        return _unavailable(request, describe=(text, place))
+    try:
+        report_job.start(doc["report_id"])
+    except Exception as exc:
+        log.error("get-leads: the report job could not be started (%s); report %s marked failed", type(exc).__name__, doc["report_id"][:8])
+        try:
+            store.fail(doc["report_id"], None, "never_started")
+        except Exception:
+            pass
+        return _unavailable(request, describe=(text, place))
+    return RedirectResponse(f"/report/{doc['report_id']}", status_code=303)
 
 
 @router.get("/get-leads/signup", include_in_schema=False)
