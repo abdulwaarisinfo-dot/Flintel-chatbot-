@@ -100,9 +100,29 @@ def _capitalised(text: str):
     return out
 
 
+_AI_FILL_KEYS = ("sells", "ideal_customers", "problems_solved", "product_terms", "competitors")
+
+
+def effective_user(profile: dict) -> dict:
+    """The business facts the engine works from: `profile["user"]` exactly as typed, with the clearly separate `profile["ai"]` block used ONLY to
+    fill facts the user left empty. A fact the user typed always wins and is never changed; a profile without an "ai" block (every profile that
+    exists today) returns its "user" dict itself, unchanged. AI facts never add exclusions."""
+    user = (profile or {}).get("user") or {}
+    ai = (profile or {}).get("ai")
+    if not isinstance(ai, dict) or not ai:
+        return user
+    merged = dict(user)
+    for key in _AI_FILL_KEYS:
+        if not merged.get(key) and ai.get(key):
+            merged[key] = ai[key]
+    if not merged.get("geography") and isinstance(ai.get("geography"), dict):
+        merged["geography"] = ai["geography"]
+    return merged
+
+
 def signature(profile: dict) -> dict:
-    """The business as alignment data, built ONLY from the user's own words (`profile["user"]`)."""
-    u = (profile or {}).get("user") or {}
+    """The business as alignment data, built from the user's own words (`profile["user"]`); AI-derived facts (`profile["ai"]`) only fill what the user left empty."""
+    u = effective_user(profile)
     sells = str(u.get("sells") or "")
     ident = []                                                           # each: frozenset(stems) that must ALL appear (a phrase) -> weight 2
     for phrase in list(u.get("product_terms") or []) + list(u.get("competitors") or []):
