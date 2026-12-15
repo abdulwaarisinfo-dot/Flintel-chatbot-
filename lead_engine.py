@@ -67,6 +67,15 @@ def offer_phrase(user: dict, max_words: int = 7) -> str:
     return " ".join(text.split()[:max_words])
 
 
+def _ai_phrases(profile: dict) -> list:
+    """The buyer-intent phrases the guest report's AI step wrote (already validated in ai_profile.clean_phrases; re-checked here for type and
+    size). Empty for every profile that has none, which is every signed-in profile: their concepts are unchanged."""
+    raw = ((profile or {}).get("ai") or {}).get("buyer_phrases")
+    if not isinstance(raw, list):
+        return []
+    return [p.strip() for p in raw if isinstance(p, str) and 0 < len(p.strip()) <= 120][:15]
+
+
 def search_concepts(profile: dict, limit: int = 12) -> list:
     """Business-specific search concepts of the eight kinds the product needs. Built only from the user's own words and the derived terms;
     no model is called. Each: {"id", "type", "query", "keywords"}. The query is what a buyer might write, not a keyword dump."""
@@ -85,6 +94,8 @@ def search_concepts(profile: dict, limit: int = 12) -> list:
         if q and q.lower() not in {c["query"].lower() for c in out}:
             out.append({"id": f"c{len(out) + 1}", "type": kind, "query": q, "keywords": keywords or [w for w in _WORD.findall(q.lower())][:6]})
 
+    for phrase in _ai_phrases(profile):                      # the AI-written buyer-intent phrases come first; the templates below fill what is left
+        add("buyer_intent", phrase)
     if offer:
         add("direct_request", f"looking for {offer}{near}")
         add("direct_request", f"need {offer}{near}")
