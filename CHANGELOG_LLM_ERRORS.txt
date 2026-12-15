@@ -1,0 +1,109 @@
+LLM ERROR LOGGING + PROBE. Apply AFTER flintel-discovery-upgrade.zip (ai_profile.py here is that version plus this change; it is new in the guest-report phases, so
+there is no origin/main original; the diff below is against the discovery-upgrade version).
+NEW:      tools/llm_probe.py (two requests, prints status + error type/code/param only), tests/test_llm_error_handling.py (33 tests)
+MODIFIED: ai_profile.py
+CHANGES (ai_profile.py): describe_http_error() reads only the HTTP status and OpenAI's short error code/type (never the body, message, headers or URL; a value
+longer than 40 chars or containing "sk-" is dropped); the failure log line is now "guest report profile call failed (<Type> status=<n> code=<code> attempt=<n>)";
+the stored fallback_reason gains the status ("model_call_failed:HTTPStatusError:401"); NO retry on 400/401/403/404/422 or on 429 with insufficient_quota /
+billing_* codes; a 429 otherwise gets its one retry after a 1 s pause; 5xx, timeouts, network errors and invalid model output keep their one retry unchanged.
+build_profile gained an optional sleep= argument (tests only). Existing tests, payload, endpoint, model and parameters are untouched.
+NOT DONE: the probe was NOT run against OpenAI (no OPENAI_API_KEY and no route to the API in the build environment). Run it on Render: python3 tools/llm_probe.py
+Full suite, same environment: 52 failed / 6869 passed / 3 errors; failure set IDENTICAL to the origin/main baseline (55 entries, none new, none gone).
+Note: notes files are named CHANGELOG_LLM_ERRORS.txt / DELETE_FILES_LLM_ERRORS.txt so they cannot overwrite the repo's own CHANGELOG.txt / DELETE_FILES.txt.
+
+=== ai_profile.py: exact diff vs the discovery-upgrade version ===
+--- /home/user/work/p5/ai_profile.py	2026-12-15 16:21:40.219760293 +0000
++++ /home/user/work/p6/ai_profile.py	2026-12-15 20:21:30.301210029 +0000
+@@ -27,6 +27,7 @@
+ import logging
+ import os
+ import re
++import time
+ 
+ import config
+ 
+@@ -161,6 +162,50 @@
+     }
+ 
+ 
++# ── HTTP failures: what is logged, and which ones are worth a second try ─────────────────────────────────────────────
++_IDENT = re.compile(r"[^A-Za-z0-9_.\-]")
++NO_RETRY_STATUSES = frozenset((400, 401, 403, 404, 422))     # a resend of the identical request cannot succeed: bad request, key, access, model, URL
++PERMANENT_429_CODES = frozenset(("insufficient_quota", "billing_not_active", "billing_hard_limit_reached"))
++RETRY_PAUSE_SECONDS = 1.0                                    # pause before the one retry of a 429 (the API asks callers to back off)
++
++
++def _ident(value, limit=40):
++    """A short identifier or None. OpenAI's error codes and types are short snake_case words; anything longer than `limit` or containing "sk-" (a key
++    fragment) is dropped entirely rather than trimmed, and every character outside letters, digits and _ . - is removed."""
++    if not isinstance(value, str) or not value or len(value) > limit or "sk-" in value.lower():
++        return None
++    return _IDENT.sub("", value) or None
++
++
++def describe_http_error(exc):
++    """(status, code) of a failed HTTP call, for the log and the stored reason: status is the integer HTTP status or None; code is OpenAI's short
++    error code (or its error type when there is no code) reduced to letters, digits and _ . - at most 40 characters and never containing "sk-", or None. The response BODY,
++    the error MESSAGE (it can echo part of a key), the headers and the URL are never read into the result. Never raises."""
++    try:
++        response = getattr(exc, "response", None)
++        status = getattr(response, "status_code", None)
++        if not isinstance(status, int):
++            return None, None
++        code = None
++        try:
++            err = (response.json() or {}).get("error")
++            if isinstance(err, dict):
++                code = _ident(err.get("code")) or _ident(err.get("type"))
++        except Exception:
++            pass
++        return status, code
++    except Exception:
++        return None, None
++
++
++def _retryable(status, code) -> bool:
++    if status in NO_RETRY_STATUSES:
++        return False
++    if status == 429 and code in PERMANENT_429_CODES:
++        return False
++    return True
++
++
+ def _http_post(url, headers, payload, timeout):
+     """The one HTTP call: redirects are not followed, a non-2xx response raises. `timeout` is httpx's per-phase timeout."""
+     import httpx
+@@ -310,12 +355,13 @@
+ 
+ 
+ # ── the public entry point ───────────────────────────────────────────────────────────────────────────────────────
+-def build_profile(facts: dict = None, description: str = None, post=None, record_usage=None) -> dict:
++def build_profile(facts: dict = None, description: str = None, post=None, record_usage=None, sleep=None) -> dict:
+     """{"mode": "ai"|"basic", "label", "ai": {...profile...}, "model", "attempts", "usage": {"input_tokens","output_tokens"}, "fallback_reason"}
+     or None when there is not enough text for even the basic profile. Never raises. At most TWO model calls (one retry), each with the
+     per-call timeout; usage of every response is recorded and summed."""
+     post = post or _http_post
+     record_usage = record_usage or _record_usage
++    sleep = sleep or time.sleep
+     text = _business_text(facts, description)
+     usage = {"input_tokens": 0, "output_tokens": 0}
+     attempts, reason = 0, None
+@@ -335,8 +381,16 @@
+                 data = post(config.OPENAI_RESPONSES_URL, headers, payload, timeout_seconds())
+                 status = "ok" if isinstance(data, dict) else "error"
+             except Exception as exc:
+-                reason = "model_call_failed:" + type(exc).__name__
+-                log.warning("guest report profile call failed (%s)", type(exc).__name__)
++                http_status, http_code = describe_http_error(exc)
++                reason = "model_call_failed:" + type(exc).__name__ + (f":{http_status}" if http_status else "")
++                log.warning("guest report profile call failed (%s status=%s code=%s attempt=%s)", type(exc).__name__, http_status, http_code, attempts)
++                if not _retryable(http_status, http_code):
++                    break                              # the same request would fail the same way: no second call, no extra delay
++                if http_status == 429 and attempts < 2:
++                    try:
++                        sleep(RETRY_PAUSE_SECONDS)
++                    except Exception:
++                        pass
+             if isinstance(data, dict):
+                 try:
+                     record_usage(payload["model"], data, status)
