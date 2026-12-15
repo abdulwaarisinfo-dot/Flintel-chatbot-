@@ -4,7 +4,7 @@
     python3 tools/report_diagnose.py <report_id>
     python3 tools/report_diagnose.py <report_id> --no-corpus     # skip the corpus counts (they can be slow on a big collection)
 
-Prints, for the report: status, ai mode and fallback_reason, retrieved / scanned / qualified, label counts, per-source state, the stage names with their
+Prints, for the report: status, ai mode and fallback_reason, the number of AI buyer phrases, each source's recorded reason when it returned nothing, retrieved / scanned / qualified, label counts, per-source state, the stage names with their
 timestamps and the gaps between them, and the stored usage. Then corpus coverage for flintel_signals on each configured cluster: total, with an
 embedding, and newer than 30 days.
 
@@ -66,13 +66,14 @@ def report_section(report_id):
     if s and f:
         print("total run seconds :", round((f - s).total_seconds(), 1))
     print("ai_mode           :", doc.get("ai_mode"), "| model:", ai.get("model"), "| fallback_reason:", ai.get("fallback_reason"))
+    print("buyer phrases     :", len((ai.get("profile") or {}).get("buyer_phrases") or []), "(AI-written search phrases kept on the report)")
     print("retrieved         :", counts.get("retrieved"), "| scanned_leads:", counts.get("scanned_leads"), "| qualified:", counts.get("qualified"),
           "| high_potential:", counts.get("high_potential"))
     print("labels (all)      :", counts.get("label_counts_all"))
     print("labels (qualified):", counts.get("label_counts_qualified"))
     print("coverage_status   :", counts.get("coverage_status"))
     for src in counts.get("sources") or []:
-        print("  source          : %s state=%s retrieved=%s" % (src.get("key"), src.get("state"), src.get("retrieved")))
+        print("  source          : %s state=%s retrieved=%s reason=%s" % (src.get("key"), src.get("state"), src.get("retrieved"), src.get("reason") or "-"))
     print("usage             :", {k: usage.get(k) for k in ("input_tokens", "output_tokens", "calls", "cost_estimate_usd")})
     print("stages (name state at; gap = seconds since the previous stage stamp):")
     prev = _aware(doc.get("started_at"))
