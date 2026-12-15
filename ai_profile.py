@@ -20,6 +20,7 @@ Safety:
 
 Environment (read at call time):
   GUEST_REPORT_LLM_ENABLED          true (default) / false -> basic deterministic profile only, no model call
+  GUEST_REPORT_LLM_MODEL            model for THIS call only (letters, digits . _ : -, at most 40 characters); empty or invalid = use LLM_MODEL
   GUEST_REPORT_LLM_TIMEOUT_SECONDS  per-call timeout, default 30 (1-60)
   GUEST_REPORT_LLM_MAX_TOKENS       visible output token cap, default 1100 (100-2000; the profile plus up to 15 buyer-intent phrases); LLM_REASONING_HEADROOM is added like logics.py does
 """
@@ -46,7 +47,7 @@ MIN_PHRASE_WORDS, MAX_PHRASE_WORDS, MAX_PHRASE_CHARS = 3, 16, 120
 NEAR_DUPLICATE = 0.75             # token-set Jaccard at or above this = the same phrase reworded
 MAX_INPUT_CHARS = 4000            # what is sent to the model about the business, in total
 
-_CTRL = re.compile(r"[\x00-\x1f\x7f  ]")
+_CTRL = re.compile(r"[\x00-\x1f\x7f]")
 _WS = re.compile(r"\s+")
 
 INSTRUCTIONS = (
@@ -104,6 +105,31 @@ def llm_enabled() -> bool:
     return _env_bool("GUEST_REPORT_LLM_ENABLED", True)
 
 
+_MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\-]{0,39}")
+
+
+def model_name() -> str:
+    """The model the guest-report profile call uses: GUEST_REPORT_LLM_MODEL when it is set to a plausible model id, otherwise the product-wide
+    LLM_MODEL (config.py). The override exists so this one call can be pointed at a model the API key can use WITHOUT touching the model every
+    other feature uses. An invalid value (spaces, quotes, a pasted key, too long) is ignored, never sent, and never logged: only the variable name is."""
+    raw = os.getenv("GUEST_REPORT_LLM_MODEL")
+    if raw is not None and raw.strip():
+        value = raw.strip()
+        if _MODEL_NAME.fullmatch(value) and "sk-" not in value.lower():
+            return value
+        _log_model_once("GUEST_REPORT_LLM_MODEL is set to an invalid model id; ignoring it and using LLM_MODEL")
+    return getattr(config, "LLM_MODEL", "") or ""
+
+
+_model_logged = set()
+
+
+def _log_model_once(message: str) -> None:
+    if message not in _model_logged:
+        _model_logged.add(message)
+        log.error(message)
+
+
 def timeout_seconds() -> int:
     return _env_int("GUEST_REPORT_LLM_TIMEOUT_SECONDS", 30, 1, 60)
 
@@ -152,7 +178,7 @@ def build_payload(business_text: str) -> dict:
     effort = getattr(config, "LLM_REASONING_EFFORT", "low")
     headroom = int(getattr(config, "LLM_REASONING_HEADROOM", 2048) or 0)
     return {
-        "model": getattr(config, "LLM_MODEL", ""),
+        "model": model_name(),
         "instructions": INSTRUCTIONS,
         "input": "<<<BUSINESS_TEXT\n" + business_text + "\nBUSINESS_TEXT>>>",
         "text": {"format": {"type": "json_schema", "name": "guest_report_business_profile", "schema": SCHEMA, "strict": True}},
@@ -383,7 +409,11 @@ def build_profile(facts: dict = None, description: str = None, post=None, record
             except Exception as exc:
                 http_status, http_code = describe_http_error(exc)
                 reason = "model_call_failed:" + type(exc).__name__ + (f":{http_status}" if http_status else "")
-                log.warning("guest report profile call failed (%s status=%s code=%s attempt=%s)", type(exc).__name__, http_status, http_code, attempts)
+                log.warning("guest report profile call failed (%s status=%s code=%s model=%s attempt=%s)", type(exc).__name__, http_status, http_code,
+                            _ident(payload.get("model")), attempts)
+                if http_status == 404 and http_code == "model_not_found":
+                    log.error("guest report profile: the model is not available to this API key (model=%s). Set GUEST_REPORT_LLM_MODEL (this call only) "
+                              "or LLM_MODEL to a model id the key can use; run tools/llm_probe.py to check it.", _ident(payload.get("model")))
                 if not _retryable(http_status, http_code):
                     break                              # the same request would fail the same way: no second call, no extra delay
                 if http_status == 429 and attempts < 2:
