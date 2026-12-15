@@ -27,6 +27,7 @@ import json
 import logging
 import os
 import re
+import time
 
 import config
 
@@ -159,6 +160,50 @@ def build_payload(business_text: str) -> dict:
         "max_output_tokens": max_tokens() + max(0, headroom),
         "store": False,
     }
+
+
+# ── HTTP failures: what is logged, and which ones are worth a second try ─────────────────────────────────────────────
+_IDENT = re.compile(r"[^A-Za-z0-9_.\-]")
+NO_RETRY_STATUSES = frozenset((400, 401, 403, 404, 422))     # a resend of the identical request cannot succeed: bad request, key, access, model, URL
+PERMANENT_429_CODES = frozenset(("insufficient_quota", "billing_not_active", "billing_hard_limit_reached"))
+RETRY_PAUSE_SECONDS = 1.0                                    # pause before the one retry of a 429 (the API asks callers to back off)
+
+
+def _ident(value, limit=40):
+    """A short identifier or None. OpenAI's error codes and types are short snake_case words; anything longer than `limit` or containing "sk-" (a key
+    fragment) is dropped entirely rather than trimmed, and every character outside letters, digits and _ . - is removed."""
+    if not isinstance(value, str) or not value or len(value) > limit or "sk-" in value.lower():
+        return None
+    return _IDENT.sub("", value) or None
+
+
+def describe_http_error(exc):
+    """(status, code) of a failed HTTP call, for the log and the stored reason: status is the integer HTTP status or None; code is OpenAI's short
+    error code (or its error type when there is no code) reduced to letters, digits and _ . - at most 40 characters and never containing "sk-", or None. The response BODY,
+    the error MESSAGE (it can echo part of a key), the headers and the URL are never read into the result. Never raises."""
+    try:
+        response = getattr(exc, "response", None)
+        status = getattr(response, "status_code", None)
+        if not isinstance(status, int):
+            return None, None
+        code = None
+        try:
+            err = (response.json() or {}).get("error")
+            if isinstance(err, dict):
+                code = _ident(err.get("code")) or _ident(err.get("type"))
+        except Exception:
+            pass
+        return status, code
+    except Exception:
+        return None, None
+
+
+def _retryable(status, code) -> bool:
+    if status in NO_RETRY_STATUSES:
+        return False
+    if status == 429 and code in PERMANENT_429_CODES:
+        return False
+    return True
 
 
 def _http_post(url, headers, payload, timeout):
@@ -310,12 +355,13 @@ def basic_profile(facts: dict = None, description: str = None) -> dict:
 
 
 # ── the public entry point ───────────────────────────────────────────────────────────────────────────────────────
-def build_profile(facts: dict = None, description: str = None, post=None, record_usage=None) -> dict:
+def build_profile(facts: dict = None, description: str = None, post=None, record_usage=None, sleep=None) -> dict:
     """{"mode": "ai"|"basic", "label", "ai": {...profile...}, "model", "attempts", "usage": {"input_tokens","output_tokens"}, "fallback_reason"}
     or None when there is not enough text for even the basic profile. Never raises. At most TWO model calls (one retry), each with the
     per-call timeout; usage of every response is recorded and summed."""
     post = post or _http_post
     record_usage = record_usage or _record_usage
+    sleep = sleep or time.sleep
     text = _business_text(facts, description)
     usage = {"input_tokens": 0, "output_tokens": 0}
     attempts, reason = 0, None
@@ -335,8 +381,16 @@ def build_profile(facts: dict = None, description: str = None, post=None, record
                 data = post(config.OPENAI_RESPONSES_URL, headers, payload, timeout_seconds())
                 status = "ok" if isinstance(data, dict) else "error"
             except Exception as exc:
-                reason = "model_call_failed:" + type(exc).__name__
-                log.warning("guest report profile call failed (%s)", type(exc).__name__)
+                http_status, http_code = describe_http_error(exc)
+                reason = "model_call_failed:" + type(exc).__name__ + (f":{http_status}" if http_status else "")
+                log.warning("guest report profile call failed (%s status=%s code=%s attempt=%s)", type(exc).__name__, http_status, http_code, attempts)
+                if not _retryable(http_status, http_code):
+                    break                              # the same request would fail the same way: no second call, no extra delay
+                if http_status == 429 and attempts < 2:
+                    try:
+                        sleep(RETRY_PAUSE_SECONDS)
+                    except Exception:
+                        pass
             if isinstance(data, dict):
                 try:
                     record_usage(payload["model"], data, status)
