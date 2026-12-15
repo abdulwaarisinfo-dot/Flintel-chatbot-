@@ -315,7 +315,24 @@
       <h1 id="hero-title">Find people already asking for what you sell.</h1>
       <p class="sub">Paste your website. Flintel learns your business and finds public Reddit and Hacker News posts where buyers ask for a tool, a provider or a recommendation, each with the exact quote and a link to the source.</p>
       <div class="hero-form">
-        {{ url_form('hero', form_id, form_value, form_error, 'Your website address', 'Find my leads') }}
+        {{ url_form('hero', form_id, form_value, form_error, 'Your website address', 'Find my leads') }}{% if describe_enabled %}<style>
+  .nosite { margin-top:12px; } .nosite summary { list-style:none; cursor:pointer; display:inline-flex; align-items:center; min-height:44px; }
+  .nosite summary::-webkit-details-marker { display:none; }
+  .nosite-form { display:grid; gap:8px; margin-top:12px; max-width:640px; }
+  .nosite-form input { min-height:44px; padding:10px 12px; font:inherit; border:1px solid var(--c-line-strong); border-radius:var(--radius-field); width:100%; }
+  .nosite-form input:focus-visible, .nosite summary:focus-visible { outline:3px solid var(--c-focus); outline-offset:2px; }
+        </style>
+        <details class="nosite"{% if describe_error or describe_value %} open{% endif %}><summary class="btn btn-secondary">No website? Describe your business</summary>
+          <form class="nosite-form" method="post" action="/get-leads/describe" novalidate>
+            <label class="vh" for="d-text">What does your business sell?</label>
+            <input id="d-text" name="description" type="text" maxlength="300" placeholder="We make invoicing software for freelancers" value="{{ describe_value }}" aria-describedby="d-hint{% if describe_error %} d-error{% endif %}"{% if describe_error %} aria-invalid="true"{% endif %}>
+            <label class="vh" for="d-place">Where do you serve? (optional)</label>
+            <input id="d-place" name="location" type="text" maxlength="80" placeholder="Where you serve (optional)" value="{{ describe_location }}">
+            <p class="form-error" id="d-error" role="alert"{% if not describe_error %} hidden{% endif %}>{{ describe_error }}</p>
+            <p class="form-hint" id="d-hint">One line is enough. We never fetch anything for this.</p>
+            <button class="btn btn-primary" type="submit">Find my leads</button> <a class="btn btn-secondary" href="/get-leads/signup">Just sign up</a>
+          </form>
+        </details>{% endif %}
         <div class="hero-actions"><a class="btn btn-secondary" href="#how">See how it works</a></div>
       </div>
       <!-- PLACEHOLDER: decorative pixel strip occupying the 1440x128 slot of the design's mascot illustration (no third-party artwork) -->
