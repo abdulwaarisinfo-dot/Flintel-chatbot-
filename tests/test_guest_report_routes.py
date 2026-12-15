@@ -56,29 +56,32 @@ def test_flag_off_behaves_exactly_as_before(app_env, monkeypatch):
     assert [n for n, m in db_names.items() if m.mock_calls] == []
 
 
-def test_flag_on_without_a_salt_fails_closed_to_the_old_behaviour_and_logs_why(app_env, monkeypatch, caplog):
+def test_flag_on_without_a_salt_is_a_visible_error_not_a_silent_fallback(app_env, monkeypatch, caplog):
     idx, _r, _d = app_env
     monkeypatch.setenv("GUEST_REPORTS_ENABLED", "true")
     monkeypatch.delenv("GUEST_REPORT_IP_SALT", raising=False)
     gr._logged.clear()
     monkeypatch.setattr(gr, "default_store", lambda: (_ for _ in ()).throw(AssertionError("store touched without a salt")))
-    with caplog.at_level("WARNING", logger="flintel"):
-        r = _post(_client(idx))
-    assert r.status_code == 303 and r.headers["location"] == "/leads/profile" and "GUEST_REPORT_IP_SALT" in caplog.text
+    c = _client(idx)
+    with caplog.at_level("ERROR", logger="flintel"):
+        r = _post(c)
+    assert r.status_code == 503 and "location" not in r.headers and "GUEST_REPORT_IP_SALT" in caplog.text     # (was: silent 303 to /leads/profile)
+    assert "GUEST_REPORT_IP_SALT" not in r.text and "salt" not in r.text.lower()                              # the visitor is told nothing internal
+    assert "pending_website" not in str(c.cookies)
 
 
-def test_flag_on_but_indexes_missing_fails_closed_to_the_old_behaviour(guest_env, monkeypatch):
+def test_flag_on_but_indexes_missing_is_a_recoverable_error_not_the_old_flow(guest_env, monkeypatch):
     idx, store, started, *_ = guest_env
     monkeypatch.setattr(gr, "default_store", lambda: None)
     r = _post(_client(idx))
-    assert r.status_code == 303 and r.headers["location"] == "/leads/profile" and started == [] and store.reports.docs == []
+    assert r.status_code == 503 and r.headers["retry-after"] == "30" and started == [] and store.reports.docs == []     # (was: silent 303)
 
 
-def test_an_unexpected_error_while_starting_falls_back_to_the_old_behaviour(guest_env, monkeypatch):
+def test_an_unexpected_error_while_creating_is_a_recoverable_error_not_the_old_flow(guest_env, monkeypatch):
     idx, store, started, *_ = guest_env
     monkeypatch.setattr(store, "create", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("mongo down")))
     r = _post(_client(idx))
-    assert r.status_code == 303 and r.headers["location"] == "/leads/profile" and started == []
+    assert r.status_code == 503 and started == [] and "mongo down" not in r.text                                     # (was: silent 303)
 
 
 # ── the new path ──
@@ -246,7 +249,7 @@ def test_status_with_no_store_or_a_broken_store(guest_env, monkeypatch):
     c = _client(idx)
     rid = gr.new_report_id()
     monkeypatch.setattr(gr, "default_store", lambda: None)
-    assert _status(c, rid).status_code == 404
+    assert _status(c, rid).status_code == 503 and _status(c, rid).json() == {"state": "unavailable"}      # (was 404: an unavailable store is not "not found")
     monkeypatch.setattr(gr, "default_store", lambda: store)
     monkeypatch.setattr(store, "get", lambda r: (_ for _ in ()).throw(RuntimeError("down")))
     assert _status(c, rid).status_code == 503
