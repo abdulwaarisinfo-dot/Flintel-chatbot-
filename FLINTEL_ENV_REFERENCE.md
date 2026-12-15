@@ -65,8 +65,8 @@ Generated from the code on branch `feature/search-modes-universal-intelligence`:
 | `GUEST_REPORTS_ENABLED` | 7 Search integrations | KILL SWITCH of the guest lead report on /get-leads. False or unset: the hero form behaves exactly as before (session + redirect to /leads/profile) and nothing new runs - this is the intended old flow. True but the salt below is missing/short, or the database/indexes are unavailable: NOT a silent fallback - the form shows a recoverable 503 and the log names the cause (`python3 tools/guest_report_doctor.py` checks an environment) | No | `false` | false until Phase 2 (the report page) ships | none off; PAID (model) + DB writes on | no |
 | `GUEST_REPORT_IP_SALT` | 7 Search integrations | REQUIRED when the report is enabled (>= 16 characters): secret salt of the IP and funnel hashes. Missing/short = reports cannot start (503 + an ERROR log naming this variable, never its value). Never log or commit it | Yes when enabled | unset | set a long random value | none | YES |
 | `GUEST_REPORT_LLM_ENABLED` | 7 Search integrations | Use the model to understand the business. False: only the deterministic "basic understanding" (no model call) | No | `true` | default | PAID when true | no |
-| `GUEST_REPORT_LLM_TIMEOUT_SECONDS` | 7 Search integrations | Per-call timeout of the profile model call (1-60); one retry | No | `20` | default | none | no |
-| `GUEST_REPORT_LLM_MAX_TOKENS` | 7 Search integrations | Visible output token cap of the profile call (100-2000); LLM_REASONING_HEADROOM is added | No | `700` | default | PAID | no |
+| `GUEST_REPORT_LLM_TIMEOUT_SECONDS` | 7 Search integrations | Per-call timeout of the profile model call (1-60); one retry | No | `30` | default | none | no |
+| `GUEST_REPORT_LLM_MAX_TOKENS` | 7 Search integrations | Visible output token cap of the profile call, which now also returns up to 15 buyer-intent phrases (100-2000); LLM_REASONING_HEADROOM is added | No | `1100` | default | PAID | no |
 | `GUEST_REPORT_GUEST_DAILY_LIMIT` | 7 Search integrations | Reports per guest cookie per UTC day | No | `3` | default | bounds cost | no |
 | `GUEST_REPORT_IP_DAILY_LIMIT` | 7 Search integrations | Reports per salted-hash of client IP per UTC day | No | `10` | default | bounds cost | no |
 | `GUEST_REPORT_GLOBAL_DAILY_CAP` | 7 Search integrations | New (non-cached) reports per UTC day, all visitors | No | `100` | default | bounds cost | no |
@@ -75,6 +75,7 @@ Generated from the code on branch `feature/search-modes-universal-intelligence`:
 | `GUEST_REPORT_CACHE_HOURS` | 7 Search integrations | A finished report for the same domain is copied instead of re-run (0 = off) | No | `24` | default | saves cost | no |
 | `GUEST_REPORT_LEASE_SECONDS` | 7 Search integrations | Lease of the running job (a lapsed lease marks the report failed) | No | `60` | default | none | no |
 | `GUEST_REPORT_QUEUE_SECONDS` | 7 Search integrations | A report still queued after this long is marked failed | No | `120` | default | none | no |
+| `GUEST_REPORT_MAX_QUERIES` | 7 Search integrations | Search queries each source gets from one guest report (1-12; 12 is Hacker News's own cap, 6 restores the old number). Signed-in lead scans always use 6 | No | `12` | default | bounds load | no |
 | `GUEST_REPORT_MAX_JOBS` | 7 Search integrations | Report jobs running at once per process (1-32) | No | `4` | default | bounds load | no |
 | `GUEST_FREE_LEADS` | 7 Search integrations | Leads a guest sees in part on the report page (used from Phase 2) | No | `3` | default | none | no |
 | `RAPIDAPI_GOOGLE_HOST` | 7 Search integrations | Paid Google-discovery host | No | `google-search116.p.rapidapi.com` | UNSET | PAID | no |
