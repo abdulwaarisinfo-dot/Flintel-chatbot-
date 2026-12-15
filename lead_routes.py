@@ -278,6 +278,9 @@ def leads_detail(request: Request, lead_id: str):
     if not lead:
         return RedirectResponse("/leads/my", status_code=303)
     lead = lead_engine.refresh_lead(lead, _now())
+    if lead.get("from_guest_report"):                           # (GUEST REPORT) funnel: first lead opened from a claimed report; never affects the page
+        import guest_claim
+        guest_claim.note_first_lead_opened(lead.get("from_guest_report"), owner)
     return _render(request, "leads_detail.html", user, nav="my", lead=lead, statuses=lead_store.STATUSES)
 
 
