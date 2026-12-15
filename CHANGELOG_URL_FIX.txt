@@ -1,0 +1,487 @@
+URL SUBMISSION FIX - guest report must never silently fall back to /leads/profile when it is switched on. Base: Phase 3 tree (apply after the earlier ZIPs / the all-changes ZIP).
+
+=== EXISTING repo files modified (exact diff vs origin/main 2aa4f827; includes the earlier guest-report lines) ===
+diff --git a/.env.example b/.env.example
+index 58d4509c..a6cfe981 100644
+--- a/.env.example
++++ b/.env.example
+@@ -83,3 +83,25 @@ LEMONSQUEEZY_TEST_MODE=true
+ # quotations and coverage, added to answers after the integrity checks. OFF by default (answers are unchanged); set true to turn it on.
+ # SIGNAL_REPORT_ENABLED=false
+ # ZERO_RESULT_MYSQL_PROBE_ENABLED=false   # bounded read-only MySQL coverage probe for zero-result explanations (see FLINTEL_MASTER_AUDIT.md)
++
++# ── Guest lead report on /get-leads (guest_report.py, ai_profile.py, report_job.py, report_routes.py). OFF unless GUEST_REPORTS_ENABLED is true.
++# TO TURN IT ON you need ALL of: GUEST_REPORTS_ENABLED=true, GUEST_REPORT_IP_SALT (16+ chars), a reachable MONGODB3 whose user may create indexes.
++# OFF (the default) = the old /get-leads -> /leads/profile flow, on purpose. ON but something above is missing = the form shows "We couldn't start your
++# report right now" (HTTP 503) and the server log says why (variable NAME / stage only). It never quietly falls back to the old flow.
++# Check an environment with:  python3 tools/guest_report_doctor.py
++# When off, the hero form behaves exactly as before (session + redirect to /leads/profile). It also stays OFF, with a log line, when the salt is missing.
++# GUEST_REPORTS_ENABLED=false
++# GUEST_REPORT_IP_SALT=            # REQUIRED when enabled, >= 16 random characters (salts the IP / funnel hashes; no raw IP is ever stored)
++# GUEST_REPORT_LLM_ENABLED=true    # false = deterministic "basic understanding" only, no model call
++# GUEST_REPORT_LLM_TIMEOUT_SECONDS=20
++# GUEST_REPORT_LLM_MAX_TOKENS=700
++# GUEST_REPORT_GUEST_DAILY_LIMIT=3
++# GUEST_REPORT_IP_DAILY_LIMIT=10
++# GUEST_REPORT_GLOBAL_DAILY_CAP=100
++# GUEST_REPORT_VALID_DAYS=7        # how long a report link works
++# GUEST_REPORT_RETENTION_DAYS=30   # a Mongo TTL index physically deletes the row this many days after creation
++# GUEST_REPORT_CACHE_HOURS=24      # reuse a finished report for the same domain (copied, never shared); 0 = off
++# GUEST_REPORT_LEASE_SECONDS=60
++# GUEST_REPORT_QUEUE_SECONDS=120
++# GUEST_REPORT_MAX_JOBS=4
++# GUEST_FREE_LEADS=3
+diff --git a/FLINTEL_ENV_REFERENCE.md b/FLINTEL_ENV_REFERENCE.md
+index 6f5ed8aa..114985bc 100644
+--- a/FLINTEL_ENV_REFERENCE.md
++++ b/FLINTEL_ENV_REFERENCE.md
+@@ -62,6 +62,21 @@ Generated from the code on branch `feature/search-modes-universal-intelligence`:
+ | `HN_FETCH_TIMEOUT_SECONDS` | 7 Search integrations | Overall deadline of one Hacker News fetch | No | `12` | default 12 | none | no |
+ | `HN_HITS_PER_PAGE` | 7 Search integrations | Hits per page | No | `50` | default | none | no |
+ | `HN_MAX_PAGES_PER_KEYWORD` | 7 Search integrations | Pages per keyword | No | `3` | default | none | no |
++| `GUEST_REPORTS_ENABLED` | 7 Search integrations | KILL SWITCH of the guest lead report on /get-leads. False or unset: the hero form behaves exactly as before (session + redirect to /leads/profile) and nothing new runs - this is the intended old flow. True but the salt below is missing/short, or the database/indexes are unavailable: NOT a silent fallback - the form shows a recoverable 503 and the log names the cause (`python3 tools/guest_report_doctor.py` checks an environment) | No | `false` | false until Phase 2 (the report page) ships | none off; PAID (model) + DB writes on | no |
++| `GUEST_REPORT_IP_SALT` | 7 Search integrations | REQUIRED when the report is enabled (>= 16 characters): secret salt of the IP and funnel hashes. Missing/short = reports cannot start (503 + an ERROR log naming this variable, never its value). Never log or commit it | Yes when enabled | unset | set a long random value | none | YES |
++| `GUEST_REPORT_LLM_ENABLED` | 7 Search integrations | Use the model to understand the business. False: only the deterministic "basic understanding" (no model call) | No | `true` | default | PAID when true | no |
++| `GUEST_REPORT_LLM_TIMEOUT_SECONDS` | 7 Search integrations | Per-call timeout of the profile model call (1-60); one retry | No | `20` | default | none | no |
++| `GUEST_REPORT_LLM_MAX_TOKENS` | 7 Search integrations | Visible output token cap of the profile call (100-2000); LLM_REASONING_HEADROOM is added | No | `700` | default | PAID | no |
++| `GUEST_REPORT_GUEST_DAILY_LIMIT` | 7 Search integrations | Reports per guest cookie per UTC day | No | `3` | default | bounds cost | no |
++| `GUEST_REPORT_IP_DAILY_LIMIT` | 7 Search integrations | Reports per salted-hash of client IP per UTC day | No | `10` | default | bounds cost | no |
++| `GUEST_REPORT_GLOBAL_DAILY_CAP` | 7 Search integrations | New (non-cached) reports per UTC day, all visitors | No | `100` | default | bounds cost | no |
++| `GUEST_REPORT_VALID_DAYS` | 7 Search integrations | How long a report link works | No | `7` | default | none | no |
++| `GUEST_REPORT_RETENTION_DAYS` | 7 Search integrations | Days after creation when a TTL index physically deletes the row (never less than the validity) | No | `30` | default | none | no |
++| `GUEST_REPORT_CACHE_HOURS` | 7 Search integrations | A finished report for the same domain is copied instead of re-run (0 = off) | No | `24` | default | saves cost | no |
++| `GUEST_REPORT_LEASE_SECONDS` | 7 Search integrations | Lease of the running job (a lapsed lease marks the report failed) | No | `60` | default | none | no |
++| `GUEST_REPORT_QUEUE_SECONDS` | 7 Search integrations | A report still queued after this long is marked failed | No | `120` | default | none | no |
++| `GUEST_REPORT_MAX_JOBS` | 7 Search integrations | Report jobs running at once per process (1-32) | No | `4` | default | bounds load | no |
++| `GUEST_FREE_LEADS` | 7 Search integrations | Leads a guest sees in part on the report page (used from Phase 2) | No | `3` | default | none | no |
+ | `RAPIDAPI_GOOGLE_HOST` | 7 Search integrations | Paid Google-discovery host | No | `google-search116.p.rapidapi.com` | UNSET | PAID | no |
+ | `RAPIDAPI_KEY` | 7 Search integrations | Paid Google-discovery service key | No | unset | UNSET | PAID | YES |
+ | `RECENT_DEFAULT_WINDOW_DAYS` | 7 Search integrations | Default recency window | No | `30` | default 30 | none | no |
+
+=== Files from the earlier phases modified here (exact diff vs the Phase 3 content) ===
+--- p3/get_leads_routes.py	2026-12-15 12:20:09.793993295 +0000
++++ p4/get_leads_routes.py	2026-12-15 15:01:28.755755495 +0000
+@@ -22,6 +22,7 @@
+ from routes import _SEO_CACHE, _client_ip, _site_base_url
+ 
+ router = APIRouter()
++guest_report.readiness()          # logs, once at start-up, a switched-on-but-misconfigured feature (variable NAME only), so it shows in the deploy log
+ 
+ PENDING_KEY = "pending_website"          # session key read by lead_routes.leads_profile and cleared by leads_profile_save
+ FORM_IDS = ("hero", "cta")               # the page has the same form twice; this says which one an error belongs to
+@@ -67,40 +68,87 @@
+     return RedirectResponse("/leads/profile", status_code=303)
+ 
+ 
+-def _start_guest_report(request: Request, website: str, form_id: str, raw: str):
+-    """(GUEST REPORT) Returns a Response when a guest report was started (303 to /report/{id}) or refused by a limit (429), or None when the
+-    feature is off or cannot run safely - the caller then does exactly what it always did (session + redirect to /leads/profile).
+-    Nothing here fetches the URL: the report job does, on its own thread, through safe_fetch."""
+-    if not guest_report.active():
+-        return None
++UNAVAILABLE_TEXT = "We couldn't start your report right now. Please try again in a minute."
++_RETRY = {"Retry-After": "30"}
++
++
++def _unavailable(request: Request, *, form_id: str = "", value: str = "", describe=None):
++    """A recoverable 503 for the visitor: the form stays filled, the text is fixed (no stack trace, no setting names, no addresses). The reason is in
++    the server log, where each failure class has its own message. `describe` = (text, place) when it was the no-website form."""
++    if describe is not None:
++        ctx = _context(request, describe_value=describe[0], describe_location=describe[1], describe_error=UNAVAILABLE_TEXT)
++    else:
++        ctx = _context(request, form_id=form_id, value=value, error=UNAVAILABLE_TEXT)
++    return templates.TemplateResponse(request, "get-leads.html", ctx, status_code=503, headers=dict(_NO_STORE, **_RETRY))
++
++
++def _guest_runtime(request: Request, **form):   # form: the kwargs _unavailable needs
++    """-> (store, None) when guest reports can run, (None, None) when they are OFF on purpose (the old behaviour is intended), or (None, response) when
++    they are switched ON but cannot run: that is an error to show, never a reason to quietly send the visitor down the old flow."""
++    state, reason = guest_report.readiness()
++    if state == "disabled":
++        return None, None
++    if state == "misconfigured":
++        log.error("get-leads: guest report refused - configuration error (%s)", reason)
++        return None, _unavailable(request, **form)
+     store = guest_report.default_store()
+-    if store is None:                                              # indexes missing / database unavailable: fail closed to the old behaviour
++    if store is None:
++        err = guest_report.store_error or {}
++        log.error("get-leads: guest report refused - storage unavailable (stage=%s, %s)", err.get("stage", "unknown"), err.get("type", "unknown"))
++        return None, _unavailable(request, **form)
++    return store, None
++
++
++def _start_guest_report(request: Request, website: str, form_id: str, raw: str):
++    """(GUEST REPORT) Returns None ONLY when the feature is switched off (GUEST_REPORTS_ENABLED not true): the caller then does what it always did
++    (session + redirect to /leads/profile). When the feature is on it always returns a Response: 303 to /report/{id} (a new, reused or cached report),
++    429 for a limit, or 503 for a configuration/storage/creation/job failure (each logged under its own message). Nothing here fetches the URL:
++    the report job does, on its own thread, through safe_fetch."""
++    store, refused = _guest_runtime(request, form_id=form_id, value=raw[:300])
++    if refused is not None:
++        return refused
++    if store is None:
+         return None
++    domain = guest_report.domain_of(website)
++    if not domain:                                                  # normalize_website_url accepted it but no host could be taken: same inline error
++        return templates.TemplateResponse(request, "get-leads.html", _context(request, form_id=form_id, value=raw[:300], error=ERROR_TEXT),
++                                          status_code=422, headers=_NO_STORE)
+     try:
+-        domain = guest_report.domain_of(website)
+-        if not domain:
+-            return None
+         guest = get_anon_id(request)
+         ip_hash = guest_report.hash_value("ip", _client_ip(request))      # the raw address is never stored or logged
+         funnel.track("url_submitted", None, guest)
++        again = store.find_inflight(guest, domain)
++        if again:                                                   # double click / second tab: the same report, no second one, no second count
++            return RedirectResponse(f"/report/{again['report_id']}", status_code=303)
+         cached = store.find_cached(domain)
+         ok, reason = store.claim_limits(guest, ip_hash, count_global=cached is None)
+-        if not ok:
+-            return templates.TemplateResponse(
+-                request, "get-leads.html",
+-                _context(request, form_id=form_id, value=raw[:300], error=guest_report.LIMIT_MESSAGES[reason]),
+-                status_code=429, headers=_NO_STORE)
++    except Exception as exc:
++        log.error("get-leads: guest report could not be checked (%s) - database error before creation", type(exc).__name__)
++        return _unavailable(request, form_id=form_id, value=raw[:300])
++    if not ok:
++        return templates.TemplateResponse(
++            request, "get-leads.html", _context(request, form_id=form_id, value=raw[:300], error=guest_report.LIMIT_MESSAGES[reason]),
++            status_code=429, headers=_NO_STORE)
++    try:
+         if cached:
+             doc = store.clone(cached, guest)
+             funnel.track("report_started", doc["report_id"], guest)
+             funnel.track("report_finished", doc["report_id"], guest)
+-        else:
+-            doc = store.create(guest, "url", domain=domain)
+-            report_job.start(doc["report_id"])
+-        return RedirectResponse(f"/report/{doc['report_id']}", status_code=303)
++            return RedirectResponse(f"/report/{doc['report_id']}", status_code=303)
++        doc = store.create(guest, "url", domain=domain)
+     except Exception as exc:
+-        log.warning(f"get-leads: guest report could not start ({type(exc).__name__}); using the sign-in handoff")
+-        return None
++        log.error("get-leads: guest report creation failed (%s)", type(exc).__name__)
++        return _unavailable(request, form_id=form_id, value=raw[:300])
++    try:
++        report_job.start(doc["report_id"])
++    except Exception as exc:
++        log.error("get-leads: the report job could not be started (%s); report %s marked failed", type(exc).__name__, doc["report_id"][:8])
++        try:
++            store.fail(doc["report_id"], None, "never_started")
++        except Exception:
++            pass
++        return _unavailable(request, form_id=form_id, value=raw[:300])
++    return RedirectResponse(f"/report/{doc['report_id']}", status_code=303)
+ 
+ 
+ DESCRIBE_ERROR = "Describe what you sell in a sentence, for example: we make invoicing software for freelancers."
+@@ -110,15 +158,16 @@
+ @router.post("/get-leads/describe", include_in_schema=False)
+ async def get_leads_describe(request: Request):
+     """(GUEST REPORT) The no-website path: one line about the business plus an optional place. Creates a description-based report. NOTHING is
+-    fetched (there is no URL). Off (flag false / unsafe) = back to the landing page, nothing stored."""
+-    if not guest_report.active():
+-        return RedirectResponse("/get-leads", status_code=303)
+-    store = guest_report.default_store()
+-    if store is None:
+-        return RedirectResponse("/get-leads", status_code=303)
++    fetched (there is no URL). Switched off = back to the landing page, nothing stored (the option is not shown then). Switched on but unable to
++    run = the same recoverable 503 as the URL form."""
+     form = await request.form()
+     text = " ".join(str(form.get("description") or "").split())[:300]
+     place = " ".join(str(form.get("location") or "").split())[:80]
++    store, refused = _guest_runtime(request, describe=(text, place))
++    if refused is not None:
++        return refused
++    if store is None:
++        return RedirectResponse("/get-leads", status_code=303)
+     if len(text) < MIN_DESCRIPTION:
+         return templates.TemplateResponse(request, "get-leads.html",
+                                           _context(request, describe_value=text, describe_location=place, describe_error=DESCRIBE_ERROR),
+@@ -128,16 +177,28 @@
+         ip_hash = guest_report.hash_value("ip", _client_ip(request))
+         funnel.track("description_submitted", None, guest)
+         ok, reason = store.claim_limits(guest, ip_hash, count_global=True)
+-        if not ok:
+-            return templates.TemplateResponse(request, "get-leads.html",
+-                                              _context(request, describe_value=text, describe_location=place, describe_error=guest_report.LIMIT_MESSAGES[reason]),
+-                                              status_code=429, headers=_NO_STORE)
++    except Exception as exc:
++        log.error("get-leads: description report could not be checked (%s) - database error before creation", type(exc).__name__)
++        return _unavailable(request, describe=(text, place))
++    if not ok:
++        return templates.TemplateResponse(request, "get-leads.html",
++                                          _context(request, describe_value=text, describe_location=place, describe_error=guest_report.LIMIT_MESSAGES[reason]),
++                                          status_code=429, headers=_NO_STORE)
++    try:
+         doc = store.create(guest, "description", description=(text + (f" Based in {place}." if place else "")))
++    except Exception as exc:
++        log.error("get-leads: description report creation failed (%s)", type(exc).__name__)
++        return _unavailable(request, describe=(text, place))
++    try:
+         report_job.start(doc["report_id"])
+-        return RedirectResponse(f"/report/{doc['report_id']}", status_code=303)
+     except Exception as exc:
+-        log.warning(f"get-leads: description report could not start ({type(exc).__name__})")
+-        return RedirectResponse("/get-leads", status_code=303)
++        log.error("get-leads: the report job could not be started (%s); report %s marked failed", type(exc).__name__, doc["report_id"][:8])
++        try:
++            store.fail(doc["report_id"], None, "never_started")
++        except Exception:
++            pass
++        return _unavailable(request, describe=(text, place))
++    return RedirectResponse(f"/report/{doc['report_id']}", status_code=303)
+ 
+ 
+ @router.get("/get-leads/signup", include_in_schema=False)
+--- p3/guest_report.py	2026-12-15 12:23:37.100205034 +0000
++++ p4/guest_report.py	2026-12-15 14:59:12.134750660 +0000
+@@ -92,10 +92,18 @@
+ _logged = set()
+ 
+ 
+-def _log_once(key, message):
++def _log_once(key, message, level=logging.WARNING):
+     if key not in _logged:
+         _logged.add(key)
+-        log.warning(message)
++        log.log(level, message)
++
++
++_URI = re.compile(r"mongodb(?:\+srv)?://\S+", re.I)
++
++
++def scrub(text, limit=300) -> str:
++    """A diagnostic message that is safe to log: connection strings (which may hold credentials) are removed and the length is capped."""
++    return _URI.sub("mongodb://<redacted>", str(text))[:limit]
+ 
+ 
+ def enabled() -> bool:
+@@ -106,16 +114,28 @@
+     return len(_salt()) >= 16
+ 
+ 
+-def active() -> bool:
+-    """True only when the feature is switched on AND configured safely. Fails closed (and says why in the log, once) when it is on but the
+-    salt is missing or too short: nothing new runs and the caller keeps today's behaviour."""
++def readiness():
++    """-> (state, reason). state "disabled" (the switch is off: the old /get-leads behaviour is the intended one), "misconfigured" (the switch is ON but a
++    required setting is bad: guest reports cannot run safely) or "enabled" (settings are valid; the database is checked separately by default_store()).
++    Reasons: flag_off, salt_missing, salt_too_short, ok. Logs the problem once, with the variable NAME only (never a value)."""
+     if not enabled():
+-        return False
+-    if not salt_ok():
+-        _log_once("salt", "GUEST_REPORTS_ENABLED is true but GUEST_REPORT_IP_SALT is missing or shorter than 16 characters: guest reports stay DISABLED "
+-                          "and /get-leads behaves as before")
+-        return False
+-    return True
++        return "disabled", "flag_off"
++    s = _salt()
++    if not s:
++        _log_once("salt", "GUEST_REPORTS_ENABLED is true but GUEST_REPORT_IP_SALT is not set: guest reports CANNOT start. Set GUEST_REPORT_IP_SALT "
++                          "(16+ random characters) or set GUEST_REPORTS_ENABLED=false.", logging.ERROR)
++        return "misconfigured", "salt_missing"
++    if len(s) < 16:
++        _log_once("salt", "GUEST_REPORTS_ENABLED is true but GUEST_REPORT_IP_SALT is shorter than 16 characters: guest reports CANNOT start. Use 16+ "
++                          "random characters or set GUEST_REPORTS_ENABLED=false.", logging.ERROR)
++        return "misconfigured", "salt_too_short"
++    return "enabled", "ok"
++
++
++def active() -> bool:
++    """True only when the feature is switched on AND its settings are valid. (When it is on but misconfigured this is False, but callers that care
++    must use readiness(): a misconfigured feature is an error to surface, not a reason to quietly behave as if it were off.)"""
++    return readiness()[0] == "enabled"
+ 
+ 
+ # ── hashing (no raw IP anywhere) ─────────────────────────────────────────────────────────────────────────────────
+@@ -155,20 +175,29 @@
+     def __init__(self, reports, counters):
+         self.reports, self.counters = reports, counters
+         self.ready = False
++        self.error = None
+ 
+     def ensure_indexes(self) -> bool:
+-        """Creates every index the feature relies on. Returns False (and logs) on ANY failure: the caller then treats the feature as off,
+-        because the unique indexes are what make the daily counters atomic and the TTL index is what bounds retention."""
++        """Creates every index the feature relies on. Returns False (and logs which index and why) on ANY failure: the caller then reports the feature as
++        unavailable, because the unique indexes are what make the daily counters atomic and the TTL index is what bounds retention.
++        `self.error` says what failed ({"stage","index","type","detail"}) for the log, the doctor tool and tests - never shown to visitors."""
++        steps = (("reports", "report_id unique", lambda: self.reports.create_index("report_id", unique=True)),
++                 ("reports", "delete_at TTL", lambda: self.reports.create_index("delete_at", expireAfterSeconds=0)),
++                 ("reports", "domain+finished_at", lambda: self.reports.create_index([("domain", 1), ("finished_at", -1)])),
++                 ("counters", "key+slot unique", lambda: self.counters.create_index([("key", 1), ("slot", 1)], unique=True)),
++                 ("counters", "delete_at TTL", lambda: self.counters.create_index("delete_at", expireAfterSeconds=0)))
++        self.error = None
+         try:
+-            self.reports.create_index("report_id", unique=True)
+-            self.reports.create_index("delete_at", expireAfterSeconds=0)
+-            self.reports.create_index([("domain", 1), ("finished_at", -1)])
+-            self.counters.create_index([("key", 1), ("slot", 1)], unique=True)
+-            self.counters.create_index("delete_at", expireAfterSeconds=0)
++            for coll, name, fn in steps:
++                step = (coll, name)
++                fn()
+             self.ready = True
+         except Exception as exc:
+             self.ready = False
+-            log.warning("guest report indexes could not be created (%s): guest reports stay disabled", type(exc).__name__)
++            self.error = {"stage": "indexes", "index": f"{step[0]}: {step[1]}", "type": type(exc).__name__, "detail": scrub(exc)}
++            log.error("guest report indexes could not be created (%s on %s, %s): the feature is UNAVAILABLE until this is fixed. "
++                      "Check the database user may create indexes on %s and %s.", type(exc).__name__, self.error["index"], self.error["detail"],
++                      REPORTS_COLLECTION, COUNTERS_COLLECTION)
+         return self.ready
+ 
+     # daily limits: the same atomic pattern as lead_store.claim (a conditional update, then an insert the unique index arbitrates)
+@@ -233,6 +262,19 @@
+         doc.pop("_id", None)
+         return doc
+ 
++    def find_inflight(self, guest_key: str, domain: str, now=None):
++        """This guest's own queued/running report for the same domain, created recently: a double click or a second tab reuses it instead of starting
++        (and counting) a second report. None when there is none."""
++        now = _utc(now)
++        horizon = now - timedelta(seconds=queue_seconds() + lease_seconds())
++        for status in ("queued", "running"):
++            doc = self.reports.find_one({"guest_key": guest_key, "domain": domain, "status": status, "created_at": {"$gte": horizon}})
++            if doc:
++                doc = dict(doc)
++                doc.pop("_id", None)
++                return doc
++        return None
++
+     def find_cached(self, domain: str, now=None):
+         """A finished, unexpired report for the same domain made within GUEST_REPORT_CACHE_HOURS, or None."""
+         hours = cache_hours()
+@@ -340,28 +382,36 @@
+ _store_lock = threading.Lock()
+ 
+ 
++store_error = None          # the last reason default_store() returned None: {"stage","type","detail",...}; for logs, tools and tests only
++
++
+ def default_store():
+-    global _store, _store_failed_at
++    """The Mongo-backed store, built once. None when the database or its indexes are unavailable (store_error says why; it is logged at ERROR with the
++    exception type and a scrubbed message). A failure is not retried for 60 s, so a broken database is not hammered on every request."""
++    global _store, _store_failed_at, store_error
+     import time
+     with _store_lock:
+         if _store is not None and _store.ready:
+             return _store
+         if _store is None and time.monotonic() - _store_failed_at < 60 and _store_failed_at:
+-            return None                                  # do not retry index creation on every request
++            return None
+         try:
+             import database
+             s = GuestReportStore(database.db3[REPORTS_COLLECTION], database.db3[COUNTERS_COLLECTION])
+         except Exception as exc:
+-            log.warning("guest report store unavailable (%s)", type(exc).__name__)
++            store_error = {"stage": "database", "type": type(exc).__name__, "detail": scrub(exc)}
++            log.error("guest report store unavailable: could not reach the database (%s: %s)", store_error["type"], store_error["detail"])
+             _store_failed_at = time.monotonic() or 1.0
+             return None
+         if not s.ensure_indexes():
++            store_error = s.error
+             _store_failed_at = time.monotonic() or 1.0
+             return None
++        store_error = None
+         _store = s
+         return _store
+ 
+ 
+ def reset_default_store_for_tests():
+-    global _store, _store_failed_at
+-    _store, _store_failed_at = None, 0.0
++    global _store, _store_failed_at, store_error
++    _store, _store_failed_at, store_error = None, 0.0, None
+--- p3/report_routes.py	2026-12-15 12:26:25.666580736 +0000
++++ p4/report_routes.py	2026-12-15 14:59:39.234391525 +0000
+@@ -62,8 +62,8 @@
+     if not guest_report.valid_report_id(report_id):
+         return JSONResponse({"state": "not_found"}, status_code=404, headers=_HEADERS)
+     store = guest_report.default_store()
+-    if store is None:
+-        return JSONResponse({"state": "not_found"}, status_code=404, headers=_HEADERS)
++    if store is None:                                 # switched off or the database/indexes are unavailable: not a "not found" (the log says which)
++        return JSONResponse({"state": "unavailable"}, status_code=503, headers=_HEADERS)
+     try:
+         store.mark_stale(report_id)                   # a killed or stuck job is detected on read
+         doc = store.get(report_id)
+@@ -87,7 +87,7 @@
+         return _page(request, {"state": "notfound"}, 404)
+     store = guest_report.default_store()
+     if store is None:
+-        return _page(request, {"state": "notfound"}, 404)
++        return _page(request, {"state": "failed", "message": "This report is temporarily unavailable. Please try again in a moment."}, 503)
+     try:
+         store.mark_stale(report_id)
+         doc = store.get(report_id)
+--- p3/tests/test_guest_report_routes.py	2026-12-15 12:29:41.576927038 +0000
++++ p4/tests/test_guest_report_routes.py	2026-12-15 15:00:41.521485286 +0000
+@@ -56,29 +56,32 @@
+     assert [n for n, m in db_names.items() if m.mock_calls] == []
+ 
+ 
+-def test_flag_on_without_a_salt_fails_closed_to_the_old_behaviour_and_logs_why(app_env, monkeypatch, caplog):
++def test_flag_on_without_a_salt_is_a_visible_error_not_a_silent_fallback(app_env, monkeypatch, caplog):
+     idx, _r, _d = app_env
+     monkeypatch.setenv("GUEST_REPORTS_ENABLED", "true")
+     monkeypatch.delenv("GUEST_REPORT_IP_SALT", raising=False)
+     gr._logged.clear()
+     monkeypatch.setattr(gr, "default_store", lambda: (_ for _ in ()).throw(AssertionError("store touched without a salt")))
+-    with caplog.at_level("WARNING", logger="flintel"):
+-        r = _post(_client(idx))
+-    assert r.status_code == 303 and r.headers["location"] == "/leads/profile" and "GUEST_REPORT_IP_SALT" in caplog.text
++    c = _client(idx)
++    with caplog.at_level("ERROR", logger="flintel"):
++        r = _post(c)
++    assert r.status_code == 503 and "location" not in r.headers and "GUEST_REPORT_IP_SALT" in caplog.text     # (was: silent 303 to /leads/profile)
++    assert "GUEST_REPORT_IP_SALT" not in r.text and "salt" not in r.text.lower()                              # the visitor is told nothing internal
++    assert "pending_website" not in str(c.cookies)
+ 
+ 
+-def test_flag_on_but_indexes_missing_fails_closed_to_the_old_behaviour(guest_env, monkeypatch):
++def test_flag_on_but_indexes_missing_is_a_recoverable_error_not_the_old_flow(guest_env, monkeypatch):
+     idx, store, started, *_ = guest_env
+     monkeypatch.setattr(gr, "default_store", lambda: None)
+     r = _post(_client(idx))
+-    assert r.status_code == 303 and r.headers["location"] == "/leads/profile" and started == [] and store.reports.docs == []
++    assert r.status_code == 503 and r.headers["retry-after"] == "30" and started == [] and store.reports.docs == []     # (was: silent 303)
+ 
+ 
+-def test_an_unexpected_error_while_starting_falls_back_to_the_old_behaviour(guest_env, monkeypatch):
++def test_an_unexpected_error_while_creating_is_a_recoverable_error_not_the_old_flow(guest_env, monkeypatch):
+     idx, store, started, *_ = guest_env
+     monkeypatch.setattr(store, "create", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("mongo down")))
+     r = _post(_client(idx))
+-    assert r.status_code == 303 and r.headers["location"] == "/leads/profile" and started == []
++    assert r.status_code == 503 and started == [] and "mongo down" not in r.text                                     # (was: silent 303)
+ 
+ 
+ # ── the new path ──
+@@ -246,7 +249,7 @@
+     c = _client(idx)
+     rid = gr.new_report_id()
+     monkeypatch.setattr(gr, "default_store", lambda: None)
+-    assert _status(c, rid).status_code == 404
++    assert _status(c, rid).status_code == 503 and _status(c, rid).json() == {"state": "unavailable"}      # (was 404: an unavailable store is not "not found")
+     monkeypatch.setattr(gr, "default_store", lambda: store)
+     monkeypatch.setattr(store, "get", lambda r: (_ for _ in ()).throw(RuntimeError("down")))
+     assert _status(c, rid).status_code == 503
+--- p3/tests/test_guest_report_store.py	2026-12-15 11:50:28.000000000 +0000
++++ p4/tests/test_guest_report_store.py	2026-12-15 15:01:17.661677263 +0000
+@@ -83,7 +83,7 @@
+     bad = gr.GuestReportStore(FakeCollection(fail_index=True), FakeCollection())
+     with caplog.at_level("WARNING", logger="flintel"):
+         assert bad.ensure_indexes() is False and bad.ready is False
+-    assert "stay disabled" in caplog.text
++    assert "UNAVAILABLE" in caplog.text
+     import sys, types
+     db = types.SimpleNamespace(db3={gr.REPORTS_COLLECTION: FakeCollection(fail_index=True), gr.COUNTERS_COLLECTION: FakeCollection()})
+     monkeypatch.setitem(sys.modules, "database", db)
+
+=== NEW: tests/test_guest_report_activation.py  tools/guest_report_doctor.py ===
