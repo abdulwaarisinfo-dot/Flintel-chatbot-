@@ -92,10 +92,18 @@ def _salt() -> str:
 _logged = set()
 
 
-def _log_once(key, message):
+def _log_once(key, message, level=logging.WARNING):
     if key not in _logged:
         _logged.add(key)
-        log.warning(message)
+        log.log(level, message)
+
+
+_URI = re.compile(r"mongodb(?:\+srv)?://\S+", re.I)
+
+
+def scrub(text, limit=300) -> str:
+    """A diagnostic message that is safe to log: connection strings (which may hold credentials) are removed and the length is capped."""
+    return _URI.sub("mongodb://<redacted>", str(text))[:limit]
 
 
 def enabled() -> bool:
@@ -106,16 +114,28 @@ def salt_ok() -> bool:
     return len(_salt()) >= 16
 
 
-def active() -> bool:
-    """True only when the feature is switched on AND configured safely. Fails closed (and says why in the log, once) when it is on but the
-    salt is missing or too short: nothing new runs and the caller keeps today's behaviour."""
+def readiness():
+    """-> (state, reason). state "disabled" (the switch is off: the old /get-leads behaviour is the intended one), "misconfigured" (the switch is ON but a
+    required setting is bad: guest reports cannot run safely) or "enabled" (settings are valid; the database is checked separately by default_store()).
+    Reasons: flag_off, salt_missing, salt_too_short, ok. Logs the problem once, with the variable NAME only (never a value)."""
     if not enabled():
-        return False
-    if not salt_ok():
-        _log_once("salt", "GUEST_REPORTS_ENABLED is true but GUEST_REPORT_IP_SALT is missing or shorter than 16 characters: guest reports stay DISABLED "
-                          "and /get-leads behaves as before")
-        return False
-    return True
+        return "disabled", "flag_off"
+    s = _salt()
+    if not s:
+        _log_once("salt", "GUEST_REPORTS_ENABLED is true but GUEST_REPORT_IP_SALT is not set: guest reports CANNOT start. Set GUEST_REPORT_IP_SALT "
+                          "(16+ random characters) or set GUEST_REPORTS_ENABLED=false.", logging.ERROR)
+        return "misconfigured", "salt_missing"
+    if len(s) < 16:
+        _log_once("salt", "GUEST_REPORTS_ENABLED is true but GUEST_REPORT_IP_SALT is shorter than 16 characters: guest reports CANNOT start. Use 16+ "
+                          "random characters or set GUEST_REPORTS_ENABLED=false.", logging.ERROR)
+        return "misconfigured", "salt_too_short"
+    return "enabled", "ok"
+
+
+def active() -> bool:
+    """True only when the feature is switched on AND its settings are valid. (When it is on but misconfigured this is False, but callers that care
+    must use readiness(): a misconfigured feature is an error to surface, not a reason to quietly behave as if it were off.)"""
+    return readiness()[0] == "enabled"
 
 
 # ── hashing (no raw IP anywhere) ─────────────────────────────────────────────────────────────────────────────────
@@ -155,20 +175,29 @@ class GuestReportStore:
     def __init__(self, reports, counters):
         self.reports, self.counters = reports, counters
         self.ready = False
+        self.error = None
 
     def ensure_indexes(self) -> bool:
-        """Creates every index the feature relies on. Returns False (and logs) on ANY failure: the caller then treats the feature as off,
-        because the unique indexes are what make the daily counters atomic and the TTL index is what bounds retention."""
+        """Creates every index the feature relies on. Returns False (and logs which index and why) on ANY failure: the caller then reports the feature as
+        unavailable, because the unique indexes are what make the daily counters atomic and the TTL index is what bounds retention.
+        `self.error` says what failed ({"stage","index","type","detail"}) for the log, the doctor tool and tests - never shown to visitors."""
+        steps = (("reports", "report_id unique", lambda: self.reports.create_index("report_id", unique=True)),
+                 ("reports", "delete_at TTL", lambda: self.reports.create_index("delete_at", expireAfterSeconds=0)),
+                 ("reports", "domain+finished_at", lambda: self.reports.create_index([("domain", 1), ("finished_at", -1)])),
+                 ("counters", "key+slot unique", lambda: self.counters.create_index([("key", 1), ("slot", 1)], unique=True)),
+                 ("counters", "delete_at TTL", lambda: self.counters.create_index("delete_at", expireAfterSeconds=0)))
+        self.error = None
         try:
-            self.reports.create_index("report_id", unique=True)
-            self.reports.create_index("delete_at", expireAfterSeconds=0)
-            self.reports.create_index([("domain", 1), ("finished_at", -1)])
-            self.counters.create_index([("key", 1), ("slot", 1)], unique=True)
-            self.counters.create_index("delete_at", expireAfterSeconds=0)
+            for coll, name, fn in steps:
+                step = (coll, name)
+                fn()
             self.ready = True
         except Exception as exc:
             self.ready = False
-            log.warning("guest report indexes could not be created (%s): guest reports stay disabled", type(exc).__name__)
+            self.error = {"stage": "indexes", "index": f"{step[0]}: {step[1]}", "type": type(exc).__name__, "detail": scrub(exc)}
+            log.error("guest report indexes could not be created (%s on %s, %s): the feature is UNAVAILABLE until this is fixed. "
+                      "Check the database user may create indexes on %s and %s.", type(exc).__name__, self.error["index"], self.error["detail"],
+                      REPORTS_COLLECTION, COUNTERS_COLLECTION)
         return self.ready
 
     # daily limits: the same atomic pattern as lead_store.claim (a conditional update, then an insert the unique index arbitrates)
@@ -232,6 +261,19 @@ class GuestReportStore:
         doc = dict(doc)
         doc.pop("_id", None)
         return doc
+
+    def find_inflight(self, guest_key: str, domain: str, now=None):
+        """This guest's own queued/running report for the same domain, created recently: a double click or a second tab reuses it instead of starting
+        (and counting) a second report. None when there is none."""
+        now = _utc(now)
+        horizon = now - timedelta(seconds=queue_seconds() + lease_seconds())
+        for status in ("queued", "running"):
+            doc = self.reports.find_one({"guest_key": guest_key, "domain": domain, "status": status, "created_at": {"$gte": horizon}})
+            if doc:
+                doc = dict(doc)
+                doc.pop("_id", None)
+                return doc
+        return None
 
     def find_cached(self, domain: str, now=None):
         """A finished, unexpired report for the same domain made within GUEST_REPORT_CACHE_HOURS, or None."""
@@ -340,28 +382,36 @@ _store_failed_at = 0.0
 _store_lock = threading.Lock()
 
 
+store_error = None          # the last reason default_store() returned None: {"stage","type","detail",...}; for logs, tools and tests only
+
+
 def default_store():
-    global _store, _store_failed_at
+    """The Mongo-backed store, built once. None when the database or its indexes are unavailable (store_error says why; it is logged at ERROR with the
+    exception type and a scrubbed message). A failure is not retried for 60 s, so a broken database is not hammered on every request."""
+    global _store, _store_failed_at, store_error
     import time
     with _store_lock:
         if _store is not None and _store.ready:
             return _store
         if _store is None and time.monotonic() - _store_failed_at < 60 and _store_failed_at:
-            return None                                  # do not retry index creation on every request
+            return None
         try:
             import database
             s = GuestReportStore(database.db3[REPORTS_COLLECTION], database.db3[COUNTERS_COLLECTION])
         except Exception as exc:
-            log.warning("guest report store unavailable (%s)", type(exc).__name__)
+            store_error = {"stage": "database", "type": type(exc).__name__, "detail": scrub(exc)}
+            log.error("guest report store unavailable: could not reach the database (%s: %s)", store_error["type"], store_error["detail"])
             _store_failed_at = time.monotonic() or 1.0
             return None
         if not s.ensure_indexes():
+            store_error = s.error
             _store_failed_at = time.monotonic() or 1.0
             return None
+        store_error = None
         _store = s
         return _store
 
 
 def reset_default_store_for_tests():
-    global _store, _store_failed_at
-    _store, _store_failed_at = None, 0.0
+    global _store, _store_failed_at, store_error
+    _store, _store_failed_at, store_error = None, 0.0, None
