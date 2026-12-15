@@ -62,8 +62,8 @@ def report_status(report_id: str):
     if not guest_report.valid_report_id(report_id):
         return JSONResponse({"state": "not_found"}, status_code=404, headers=_HEADERS)
     store = guest_report.default_store()
-    if store is None:
-        return JSONResponse({"state": "not_found"}, status_code=404, headers=_HEADERS)
+    if store is None:                                 # switched off or the database/indexes are unavailable: not a "not found" (the log says which)
+        return JSONResponse({"state": "unavailable"}, status_code=503, headers=_HEADERS)
     try:
         store.mark_stale(report_id)                   # a killed or stuck job is detected on read
         doc = store.get(report_id)
@@ -87,7 +87,7 @@ def report_page_view(request: Request, report_id: str):
         return _page(request, {"state": "notfound"}, 404)
     store = guest_report.default_store()
     if store is None:
-        return _page(request, {"state": "notfound"}, 404)
+        return _page(request, {"state": "failed", "message": "This report is temporarily unavailable. Please try again in a moment."}, 503)
     try:
         store.mark_stale(report_id)
         doc = store.get(report_id)
