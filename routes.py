@@ -78,6 +78,7 @@ class StreamingResponse(_StarletteStreamingResponse):
             if self._source_generator is not None:
                 _close_stream_generator_when_idle(self._source_generator)
 
+import post_login                                       # exact allowlist for the remembered post-sign-in path
 import config                                          # <-- SCAN FIX step 4: live flag reads
 import flintel
 import google as google_search   # the new google.py module — needed here
@@ -1130,8 +1131,9 @@ def home(request: Request):
     _next = request.session.get("post_login_next")
     if _next and get_current_user(request):
         request.session.pop("post_login_next", None)
-        if isinstance(_next, str) and _next.startswith("/leads") and not _next.startswith("//"):
-            return RedirectResponse(_next, status_code=303)
+        _safe = post_login.safe_next(_next)                     # exact allowlist (/leads pages, /report/<id>/claim, /onboarding)
+        if _safe:
+            return RedirectResponse(_safe, status_code=303)
 
     # (STALE-SESSION FIX) Mirrors new_chat()'s own
     # request.session.pop("active_chat_id", None) — visiting the bare
@@ -4039,8 +4041,9 @@ def _post_auth_target(request: Request, resume_chat, email) -> str:
     """Where to land after signing in: that conversation if (and only if) it now belongs to the signed-in
     account, otherwise the normal home page. Idempotent: a duplicate callback lands on the same place."""
     _next = request.session.pop("post_login_next", None)      # (LEAD MVP) the /leads page the visitor tried to open before signing in
-    if isinstance(_next, str) and _next.startswith("/leads") and not _next.startswith("//"):
-        return _next
+    _safe = post_login.safe_next(_next)                         # exact allowlist (/leads pages, /report/<id>/claim, /onboarding)
+    if _safe:
+        return _safe
     if resume_chat:
         try:
             if get_chat_session(resume_chat, email):
