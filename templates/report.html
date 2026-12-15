@@ -1,0 +1,164 @@
+{#- /report/{id} - the guest lead report. Private by link (unguessable id), noindex. Reuses the tokens and button/field styles of templates/get-leads.html
+    (no new Figma frame exists, so this screen is DESIGNED, not Figma-built). Everything below is autoescaped: AI text and post quotes are untrusted. -#}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>{% if v.state == 'progress' %}Building your report{% elif v.state in ('done','few') %}Your lead report{% else %}Lead report{% endif %} — Flintel</title>
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#ffffff">
+<link rel="icon" href="/favicon.ico?v=3" sizes="any">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap" rel="stylesheet">
+{% if v.state == 'progress' %}<noscript><meta http-equiv="refresh" content="5"></noscript>{% endif %}
+<style>
+  :root { --c-page:#fff; --c-ink:#000; --c-muted:#58635b; --c-line:#e4ebe6; --c-line-strong:#d2d9d4; --c-surface-1:#f9fbf9; --c-surface-2:#f2f5f3;
+          --c-green:#08872b; --c-green-text:#066224; --c-focus:#0b5fff; --c-err:#a12a1a; --font:'Figtree',system-ui,-apple-system,'Segoe UI',sans-serif;
+          --gutter:clamp(16px,4vw,48px); --r-btn:6px; --r-card:12px; --r-pill:9999px; }
+  *,*::before,*::after { box-sizing:border-box; }
+  html { -webkit-text-size-adjust:100%; }
+  body { margin:0; font-family:var(--font); color:var(--c-ink); background:var(--c-page); line-height:1.5; overflow-wrap:anywhere; }
+  .wrap { max-width:880px; margin:0 auto; padding:0 var(--gutter); }
+  header.top { border-bottom:1px solid var(--c-line); }
+  header.top .wrap { display:flex; align-items:center; justify-content:space-between; min-height:64px; gap:12px; }
+  .brand { font-weight:700; font-size:1.25rem; color:var(--c-ink); text-decoration:none; min-height:44px; display:inline-flex; align-items:center; }
+  main { padding:clamp(24px,5vw,56px) 0 clamp(40px,6vw,80px); }
+  h1 { font-size:clamp(1.75rem,1.2rem + 2.6vw,2.5rem); line-height:1.15; margin:0 0 12px; }
+  h2 { font-size:clamp(1.25rem,1.1rem + .6vw,1.5rem); line-height:1.25; margin:0 0 12px; }
+  p { margin:0 0 12px; } .muted { color:var(--c-muted); } .small { font-size:.875rem; }
+  section.block { margin-top:clamp(28px,4vw,44px); }
+  .card { border:1px solid var(--c-line-strong); border-radius:var(--r-card); background:var(--c-surface-1); padding:clamp(16px,3vw,24px); }
+  .facts { display:grid; gap:12px; grid-template-columns:1fr; margin:16px 0 0; }
+  @media (min-width:640px) { .facts { grid-template-columns:1fr 1fr; } }
+  .facts dt { font-weight:600; font-size:.875rem; color:var(--c-muted); } .facts dd { margin:2px 0 0; }
+  .lead { margin:0 0 16px; padding:16px; border:1px solid var(--c-line-strong); border-radius:var(--r-card); background:#fff; }
+  .lead blockquote { margin:0 0 12px; font-size:1.0625rem; border-left:3px solid var(--c-green); padding-left:12px; }
+  .meta { display:flex; flex-wrap:wrap; gap:8px; font-size:.875rem; }
+  .pill { border:1px solid var(--c-line-strong); border-radius:var(--r-pill); padding:2px 10px; background:var(--c-surface-2); }
+  .pill.hi { color:var(--c-green-text); border-color:var(--c-green-text); font-weight:600; }
+  .locked p:last-child, .card p:last-child { margin-bottom:0; }
+  .locked { border:1px dashed var(--c-line-strong); border-radius:var(--r-card); padding:16px; background:var(--c-surface-2); }
+  ul.plain { margin:0; padding-left:20px; } ul.plain li { margin:6px 0; }
+  .btn { display:inline-flex; align-items:center; justify-content:center; min-height:44px; min-width:44px; padding:10px 20px; border-radius:var(--r-btn);
+         font:inherit; font-weight:600; text-decoration:none; cursor:pointer; border:1px solid var(--c-line-strong); background:#fff; color:var(--c-ink); }
+  .btn-primary { background:var(--c-green); border-color:var(--c-green); color:#fff; }
+  a { color:var(--c-green-text); } a.btn-primary { color:#fff; }
+  a:focus-visible, button:focus-visible, input:focus-visible, summary:focus-visible { outline:3px solid var(--c-focus); outline-offset:2px; }
+  .cta { display:flex; flex-wrap:wrap; gap:12px; align-items:center; margin-top:16px; }
+  .steps { list-style:none; margin:16px 0 0; padding:0; }
+  .steps li { display:flex; gap:12px; align-items:center; min-height:44px; border-bottom:1px solid var(--c-line); }
+  .dot { width:14px; height:14px; border-radius:50%; border:2px solid var(--c-line-strong); flex:none; }
+  .steps .done .dot { background:var(--c-green); border-color:var(--c-green); } .steps .running .dot { border-color:var(--c-green); animation:pulse 1.2s ease-in-out infinite; }
+  @keyframes pulse { 50% { transform:scale(1.35); } }
+  @media (prefers-reduced-motion:reduce) { .steps .running .dot { animation:none; background:var(--c-green); } html { scroll-behavior:auto; } }
+  .field { display:block; margin:12px 0; } .field span { display:block; font-weight:600; margin-bottom:4px; }
+  .field input { width:100%; min-height:44px; padding:10px 12px; font:inherit; border:1px solid var(--c-muted); border-radius:var(--r-btn); }
+  .msg { min-height:1.5em; color:var(--c-err); font-weight:500; } .msg.ok { color:var(--c-green-text); }
+  .or { display:flex; align-items:center; gap:12px; color:var(--c-muted); margin:16px 0; } .or::before,.or::after { content:""; flex:1; border-top:1px solid var(--c-line-strong); }
+  [hidden] { display:none !important; }
+  footer { border-top:1px solid var(--c-line); padding:16px 0; } footer a { display:inline-flex; align-items:center; min-height:44px; }
+</style>
+</head>
+<body>
+<header class="top"><div class="wrap"><a class="brand" href="/get-leads">Flintel</a>
+  {% if v.state in ('done','few') %}<a class="btn" id="top-signin" href="#signup" data-open="signin">Sign in</a>{% endif %}</div></header>
+<main id="main"><div class="wrap">
+
+{% if v.state == 'progress' %}
+  <h1 id="rp-title">Building your report{% if v.domain %} for {{ v.domain }}{% endif %}</h1>
+  <p class="muted">This usually takes under a minute. You can leave this page open.</p>
+  <ol class="steps" id="rp-steps" aria-live="polite">
+    {% for s in v.stages %}<li class="{{ s.state }}"><span class="dot" aria-hidden="true"></span><span>{{ s.label }}</span><span class="small muted">{% if s.state == 'done' %}— done{% elif s.state == 'running' %}— in progress{% endif %}</span></li>{% endfor %}
+  </ol>
+  <noscript><p class="small muted">This page refreshes by itself every few seconds.</p></noscript>
+  <script>
+  (function () {
+    var url = location.pathname.replace(/\/$/, '') + '/status', tries = 0;
+    function tick() {
+      tries++;
+      fetch(url, { headers: { Accept: 'application/json' }, cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
+        if (j.state === 'done' || j.state === 'failed' || j.state === 'expired') { location.reload(); return; }
+        (j.stages || []).forEach(function (s, i) {
+          var li = document.querySelectorAll('#rp-steps li')[i]; if (li) { li.className = s.state; }
+        });
+        setTimeout(tick, tries > 30 ? 5000 : 2000);
+      }).catch(function () { setTimeout(tick, 5000); });
+    }
+    setTimeout(tick, 2000);
+  })();
+  </script>
+
+{% elif v.state == 'failed' %}
+  <h1>We couldn't finish this report</h1>
+  <div class="card" role="alert"><p>{{ v.message }}</p></div>
+  <div class="cta"><a class="btn btn-primary" href="/get-leads">Try again</a></div>
+
+{% elif v.state == 'expired' %}
+  <h1>This report has expired</h1>
+  <p class="muted">Reports are kept for a limited time. Start a new one — it takes under a minute.</p>
+  <div class="cta"><a class="btn btn-primary" href="/get-leads">Start a new report</a></div>
+
+{% elif v.state == 'denied' %}
+  <h1>This report can't be opened from this browser</h1>
+  <p class="muted">A report can only be claimed by the browser that started it. Start a new one — it takes under a minute.</p>
+  <div class="cta"><a class="btn btn-primary" href="/get-leads">Start a new report</a></div>
+
+{% elif v.state == 'taken' %}
+  <h1>This report already belongs to an account</h1>
+  <p class="muted">It was claimed by a different account, so it can't be opened from yours. You can start your own report.</p>
+  <div class="cta"><a class="btn btn-primary" href="/get-leads">Start a new report</a></div>
+
+{% elif v.state == 'notfound' %}
+  <h1>Report not found</h1>
+  <p class="muted">This link is not valid. Check the address, or start a new report.</p>
+  <div class="cta"><a class="btn btn-primary" href="/get-leads">Start a new report</a></div>
+
+{% else %}
+  <h1>{% if v.state == 'done' %}We found {{ v.total }} lead{{ '' if v.total == 1 else 's' }} for you{% elif v.total == 0 %}We found no qualified leads this time{% else %}We found {{ v.total }} qualified lead{{ '' if v.total == 1 else 's' }}{% endif %}</h1>
+  <p class="muted">Each lead is a public post with an exact quote, a recent date and a clear buying signal. No leads are guaranteed.</p>
+  {% if v.state == 'few' %}<div class="card" role="status"><p><strong>That is fewer than 3, so we are not padding the list.</strong> {% if v.understanding.basic %}We could only form a basic understanding of the business, which limits what we can match. {% endif %}A free account lets you check what we understood and run a fresh search.</p></div>{% endif %}
+
+  <section class="block" aria-labelledby="h-understood"><h2 id="h-understood">Here's what we understood about you</h2>
+    <div class="card">
+      {% if v.understanding.basic %}<p class="small"><strong>Basic understanding</strong> — this was built from limited text, so it may be incomplete.</p>{% endif %}
+      {% if v.description %}<p>You told us: {{ v.description }}</p>{% elif v.domain %}<p class="small muted">From {{ v.domain }}</p>{% endif %}
+      {% if v.understanding.summary %}<p>{{ v.understanding.summary }}</p>{% endif %}
+      <dl class="facts">
+        {% if v.understanding.sells %}<div><dt>What you sell</dt><dd>{{ v.understanding.sells | join(', ') }}</dd></div>{% endif %}
+        {% if v.understanding.customers %}<div><dt>Who buys it</dt><dd>{{ v.understanding.customers | join(', ') }}</dd></div>{% endif %}
+        {% if v.understanding.problems %}<div><dt>Problems you solve</dt><dd>{{ v.understanding.problems | join(', ') }}</dd></div>{% endif %}
+        {% if v.understanding.places %}<div><dt>Where you serve</dt><dd>{{ v.understanding.places | join(', ') }}</dd></div>{% endif %}
+        {% if v.understanding.competitors %}<div><dt>Alternatives people mention</dt><dd>{{ v.understanding.competitors | join(', ') }}</dd></div>{% endif %}
+      </dl>
+    </div></section>
+
+  {% if v.leads %}
+  <section class="block" aria-labelledby="h-leads"><h2 id="h-leads">{{ v.leads | length }} free lead{{ '' if v.leads|length == 1 else 's' }}</h2>
+    {% for l in v.leads %}
+    <article class="lead" aria-label="Lead {{ loop.index }}"><blockquote>“{{ l.quote }}”</blockquote>
+      <div class="meta"><span class="pill{% if l.label == 'High potential' %} hi{% endif %}">{{ l.label }}</span><span class="pill">{{ l.source }}</span><span class="pill">{{ l.age }}</span></div></article>
+    {% endfor %}
+    <div class="locked" id="locked-note"><p><strong>The links to these posts are locked.</strong>{% if v.locked %} {{ v.locked }} more lead{{ '' if v.locked == 1 else 's' }} {{ 'is' if v.locked == 1 else 'are' }} locked too.{% endif %} Create a free account to open {{ 'it' if v.total == 1 else 'them' }}.</p></div>
+  </section>
+  {% endif %}
+
+  <section class="block" aria-labelledby="h-how"><h2 id="h-how">How Flintel finds clients</h2>
+    <p>Flintel reads public posts where people ask for a tool, a provider or a recommendation, keeps only those with an exact quote and a recent date, and ranks them by how clearly the person is looking to buy.</p>
+    {% if v.sources %}<ul class="plain">{% for s in v.sources %}<li><strong>{{ s.label }}</strong> — {{ s.kind }}</li>{% endfor %}</ul>{% endif %}
+    <p class="small muted">Only the sources listed above are searched. Nothing from private groups or messages.</p></section>
+
+  <section class="block" aria-labelledby="h-guide"><h2 id="h-guide">How to reach out without being a spammer</h2>
+    <ul class="plain"><li>Help first: answer the question in the post before you mention what you sell.</li>
+      <li>Read each community's rules on self-promotion and follow them. If links or promotion are not allowed, do not post them.</li>
+      <li>Never copy-paste the same message to many people. Write to the person, about their problem.</li>
+      <li>Flintel never sends anything for you. You review and send every message yourself.</li></ul></section>
+
+  {% set auth_google = "/report/" ~ v.report_id ~ "/continue/google" %}{% set auth_bind = "/report/" ~ v.report_id ~ "/bind" %}
+  {% include "_guest_auth.html" %}
+{% endif %}
+</div></main>
+<footer><div class="wrap small muted">Flintel reads public posts only. Results are not guaranteed. <a href="/get-leads">Start another report</a></div></footer>
+</body>
+</html>
