@@ -70,7 +70,7 @@ def offer_phrase(user: dict, max_words: int = 7) -> str:
 def search_concepts(profile: dict, limit: int = 12) -> list:
     """Business-specific search concepts of the eight kinds the product needs. Built only from the user's own words and the derived terms;
     no model is called. Each: {"id", "type", "query", "keywords"}. The query is what a buyer might write, not a keyword dump."""
-    user = (profile or {}).get("user") or {}
+    user = lead_intent.effective_user(profile)
     d = (profile or {}).get("derived") or {}
     offer = offer_phrase(user) or " ".join(d.get("offering_terms", [])[:3])
     audience = (str(user.get("ideal_customers") or "").split(",")[0].strip()[:50])
@@ -184,7 +184,7 @@ def recency_of(rec: dict, now: datetime) -> str:
 
 
 def _geo(rec: dict, profile: dict):
-    geo = ((profile or {}).get("user") or {}).get("geography") or {}
+    geo = lead_intent.effective_user(profile).get("geography") or {}
     if geo.get("scope") not in ("city", "region") or not geo.get("places"):
         return "not_required", None
     hay = " ".join(str(x or "") for x in (rec.get("title"), rec.get("text"), rec.get("community"), rec.get("url"))).lower()
@@ -218,7 +218,7 @@ _GUARD_REASON = {"vendor": "The author is promoting their own product or service
 def qualify(rec: dict, profile: dict, now: datetime, sig: dict = None) -> dict:
     """The lead record for ONE normalised post: the dimensions, the label, the exact evidence and the reasons. Never raises.
     Two independent signals decide (see lead_intent): the author's need FRAME and the alignment with THIS business's profile."""
-    user = (profile or {}).get("user") or {}
+    user = lead_intent.effective_user(profile)
     sig = sig or lead_intent.signature(profile)
     full = (rec["title"] + "\n" + rec["text"]).strip() if rec["text"] and rec["text"] != rec["title"] else rec["title"]
     a = lead_intent.analyze(rec["title"], rec["text"], profile, sig)
@@ -329,8 +329,8 @@ def sort_key(lead: dict):
 
 
 def outreach_opener(lead: dict, profile: dict) -> str:
-    """A short, editable opener built ONLY from the post and the user's own description. It never claims familiarity, results or features."""
-    user = (profile or {}).get("user") or {}
+    """A short, editable opener built ONLY from the post and the user's own description (AI-derived facts only fill what the user left empty). It never claims familiarity, results or features."""
+    user = lead_intent.effective_user(profile)
     name = user.get("business_name") or "our team"
     where = {"reddit": f"on Reddit{(' (r/' + lead['community'] + ')') if lead.get('community') else ''}", "hackernews": "on Hacker News"}.get(lead.get("platform"), "online")
     topic = (lead.get("title") or "").strip().rstrip(".?!")[:110]
