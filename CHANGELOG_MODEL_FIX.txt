@@ -1,0 +1,165 @@
+GUEST REPORT PROFILE MODEL FIX (HTTP 404 model_not_found). Apply AFTER flintel-discovery-upgrade.zip and flintel-llm-errors.zip.
+NEW:      tests/test_guest_report_model.py (27 tests)
+MODIFIED: ai_profile.py, tools/llm_probe.py, .env.example, FLINTEL_ENV_REFERENCE.md
+CAUSE:    the profile call sends the product-wide LLM_MODEL (config.py:909, default "gpt-5-mini"). OpenAI answered 404 model_not_found = that name does not exist OR
+          the API key's project has no access to it. The log did not record which name was sent, and the call had no model setting of its own.
+FIX:      new optional env var GUEST_REPORT_LLM_MODEL = model for THIS call only (empty/invalid -> LLM_MODEL). The failure log now shows model=<name> (never a
+          value containing "sk-" or longer than 40 chars) and a 404 model_not_found adds one ERROR line naming the variable to set and tools/llm_probe.py.
+          Endpoint, strict json_schema, reasoning/token parameters, retry rules and every other feature's model are UNCHANGED.
+NOT VERIFIED: the correct model name against OpenAI's documentation (the docs host is unreachable from the build environment) and which name Render sends.
+RENDER:   set GUEST_REPORT_LLM_MODEL (or fix LLM_MODEL) to a model id your OPENAI_API_KEY project can use; verify with: python3 tools/llm_probe.py
+Full suite, same environment: 52 failed / 6896 passed / 3 errors; failure set IDENTICAL to the origin/main baseline (55 entries, none new, none gone).
+Notes are named CHANGELOG_MODEL_FIX.txt / DELETE_FILES_MODEL_FIX.txt so they cannot overwrite the repo's own CHANGELOG.txt / DELETE_FILES.txt.
+
+=== exact diffs vs the previously delivered versions ===
+--- ai_profile.py (vs flintel-llm-errors.zip)
+--- /home/user/work/p6/ai_profile.py	2026-12-15 20:21:30.301210029 +0000
++++ /home/user/work/p7/ai_profile.py	2026-12-15 21:27:45.431538000 +0000
+@@ -20,6 +20,7 @@
+ 
+ Environment (read at call time):
+   GUEST_REPORT_LLM_ENABLED          true (default) / false -> basic deterministic profile only, no model call
++  GUEST_REPORT_LLM_MODEL            model for THIS call only (letters, digits . _ : -, at most 40 characters); empty or invalid = use LLM_MODEL
+   GUEST_REPORT_LLM_TIMEOUT_SECONDS  per-call timeout, default 30 (1-60)
+   GUEST_REPORT_LLM_MAX_TOKENS       visible output token cap, default 1100 (100-2000; the profile plus up to 15 buyer-intent phrases); LLM_REASONING_HEADROOM is added like logics.py does
+ """
+@@ -104,6 +105,31 @@
+     return _env_bool("GUEST_REPORT_LLM_ENABLED", True)
+ 
+ 
++_MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\-]{0,39}")
++
++
++def model_name() -> str:
++    """The model the guest-report profile call uses: GUEST_REPORT_LLM_MODEL when it is set to a plausible model id, otherwise the product-wide
++    LLM_MODEL (config.py). The override exists so this one call can be pointed at a model the API key can use WITHOUT touching the model every
++    other feature uses. An invalid value (spaces, quotes, a pasted key, too long) is ignored, never sent, and never logged: only the variable name is."""
++    raw = os.getenv("GUEST_REPORT_LLM_MODEL")
++    if raw is not None and raw.strip():
++        value = raw.strip()
++        if _MODEL_NAME.fullmatch(value) and "sk-" not in value.lower():
++            return value
++        _log_model_once("GUEST_REPORT_LLM_MODEL is set to an invalid model id; ignoring it and using LLM_MODEL")
++    return getattr(config, "LLM_MODEL", "") or ""
++
++
++_model_logged = set()
++
++
++def _log_model_once(message: str) -> None:
++    if message not in _model_logged:
++        _model_logged.add(message)
++        log.error(message)
++
++
+ def timeout_seconds() -> int:
+     return _env_int("GUEST_REPORT_LLM_TIMEOUT_SECONDS", 30, 1, 60)
+ 
+@@ -152,7 +178,7 @@
+     effort = getattr(config, "LLM_REASONING_EFFORT", "low")
+     headroom = int(getattr(config, "LLM_REASONING_HEADROOM", 2048) or 0)
+     return {
+-        "model": getattr(config, "LLM_MODEL", ""),
++        "model": model_name(),
+         "instructions": INSTRUCTIONS,
+         "input": "<<<BUSINESS_TEXT\n" + business_text + "\nBUSINESS_TEXT>>>",
+         "text": {"format": {"type": "json_schema", "name": "guest_report_business_profile", "schema": SCHEMA, "strict": True}},
+@@ -383,7 +409,11 @@
+             except Exception as exc:
+                 http_status, http_code = describe_http_error(exc)
+                 reason = "model_call_failed:" + type(exc).__name__ + (f":{http_status}" if http_status else "")
+-                log.warning("guest report profile call failed (%s status=%s code=%s attempt=%s)", type(exc).__name__, http_status, http_code, attempts)
++                log.warning("guest report profile call failed (%s status=%s code=%s model=%s attempt=%s)", type(exc).__name__, http_status, http_code,
++                            _ident(payload.get("model")), attempts)
++                if http_status == 404 and http_code == "model_not_found":
++                    log.error("guest report profile: the model is not available to this API key (model=%s). Set GUEST_REPORT_LLM_MODEL (this call only) "
++                              "or LLM_MODEL to a model id the key can use; run tools/llm_probe.py to check it.", _ident(payload.get("model")))
+                 if not _retryable(http_status, http_code):
+                     break                              # the same request would fail the same way: no second call, no extra delay
+                 if http_status == 429 and attempts < 2:
+--- tools/llm_probe.py (vs flintel-llm-errors.zip)
+--- /home/user/work/p6/tools/llm_probe.py	2026-12-15 20:44:41.631356325 +0000
++++ /home/user/work/p7/tools/llm_probe.py	2026-12-15 21:27:39.768646880 +0000
+@@ -14,7 +14,7 @@
+ How to read it:
+   minimal OK,  full OK       -> the call works now; the earlier failures were intermittent (rate limit / outage) - check the Render log timing
+   minimal 401                -> the key is invalid, revoked, or for another project (OPENAI_API_KEY)
+-  minimal 404 / model code   -> the model name or access is wrong (LLM_MODEL) or OPENAI_RESPONSES_URL points at the wrong place
++  minimal 404 model_not_found -> the model name is wrong or this key has no access to it (set GUEST_REPORT_LLM_MODEL, or LLM_MODEL) or OPENAI_RESPONSES_URL points at the wrong place
+   minimal 429                -> quota / billing or rate limit (error code insufficient_quota vs rate_limit_exceeded)
+   minimal OK,  full 400      -> a parameter or the strict schema is rejected for this model (error param says which)
+   3xx                        -> OPENAI_RESPONSES_URL redirects (the app does not follow redirects)
+@@ -84,10 +84,10 @@
+     config = ai_profile.config                      # the very settings object the app's profile call reads, so the probe cannot disagree with it
+     key = getattr(config, "OPENAI_API_KEY", "") or ""
+     url = getattr(config, "OPENAI_RESPONSES_URL", "")
+-    model = getattr(config, "LLM_MODEL", "")
++    model = ai_profile.model_name()                 # the model the guest-report profile call really uses (GUEST_REPORT_LLM_MODEL, else LLM_MODEL)
+     scheme_host_path = re.sub(r"[?#].*$", "", url)
+     out(f"endpoint  : {scheme_host_path}   (OPENAI_RESPONSES_URL)")
+-    out(f"model     : {model or '(empty)'}   (LLM_MODEL)")
++    out(f"model     : {model or '(empty)'}   (GUEST_REPORT_LLM_MODEL if set, else LLM_MODEL)")
+     out(f"api key   : {'set' if key else 'NOT SET'}" + (f", {'looks like a key (sk-...)' if key.startswith('sk-') else 'does NOT start with sk-'}" if key else ""))
+     out(f"app uses  : reasoning={getattr(config, 'LLM_REASONING_EFFORT', None)} headroom={getattr(config, 'LLM_REASONING_HEADROOM', None)} "
+         f"timeout={ai_profile.timeout_seconds()}s output cap={ai_profile.max_tokens()}+headroom")
+--- .env.example (vs origin/main)
+--- /home/user/work/baseline/.env.example	2026-12-15 11:44:12.920742580 +0000
++++ /home/user/work/p7/.env.example	2026-12-15 21:27:45.431686806 +0000
+@@ -83,3 +83,30 @@
+ # quotations and coverage, added to answers after the integrity checks. OFF by default (answers are unchanged); set true to turn it on.
+ # SIGNAL_REPORT_ENABLED=false
+ # ZERO_RESULT_MYSQL_PROBE_ENABLED=false   # bounded read-only MySQL coverage probe for zero-result explanations (see FLINTEL_MASTER_AUDIT.md)
++
++# ── Guest lead report on /get-leads (guest_report.py, ai_profile.py, report_job.py, report_routes.py). OFF unless GUEST_REPORTS_ENABLED is true.
++# TO TURN IT ON you need ALL of: GUEST_REPORTS_ENABLED=true, GUEST_REPORT_IP_SALT (16+ chars), a reachable MONGODB3 whose user may create indexes.
++# OFF (the default) = the old /get-leads -> /leads/profile flow, on purpose. ON but something above is missing = the form shows "We couldn't start your
++# report right now" (HTTP 503) and the server log says why (variable NAME / stage only). It never quietly falls back to the old flow.
++# Check an environment with:  python3 tools/guest_report_doctor.py
++# When off, the hero form behaves exactly as before (session + redirect to /leads/profile). It also stays OFF, with a log line, when the salt is missing.
++# GUEST_REPORTS_ENABLED=false
++# GUEST_REPORT_IP_SALT=            # REQUIRED when enabled, >= 16 random characters (salts the IP / funnel hashes; no raw IP is ever stored)
++# GUEST_REPORT_LLM_ENABLED=true    # false = deterministic "basic understanding" only, no model call
++# Model for the guest-report profile call ONLY (empty = use LLM_MODEL). Set it if the log says model_not_found (HTTP 404): the model must exist AND be
++# accessible to your OPENAI_API_KEY project. Does not change the model any other feature uses.
++# GUEST_REPORT_LLM_MODEL=
++# GUEST_REPORT_LLM_TIMEOUT_SECONDS=30
++# GUEST_REPORT_LLM_MAX_TOKENS=1100
++# GUEST_REPORT_GUEST_DAILY_LIMIT=3
++# GUEST_REPORT_IP_DAILY_LIMIT=10
++# GUEST_REPORT_GLOBAL_DAILY_CAP=100
++# GUEST_REPORT_VALID_DAYS=7        # how long a report link works
++# GUEST_REPORT_RETENTION_DAYS=30   # a Mongo TTL index physically deletes the row this many days after creation
++# GUEST_REPORT_CACHE_HOURS=24      # reuse a finished report for the same domain (copied, never shared); 0 = off
++# GUEST_REPORT_LEASE_SECONDS=60
++# GUEST_REPORT_QUEUE_SECONDS=120
++# GUEST_REPORT_MAX_JOBS=4
++# Search queries each source gets from ONE guest report (1-12; 12 = Hacker News's own cap). 6 restores the old number. Signed-in lead scans always use 6.
++# GUEST_REPORT_MAX_QUERIES=12
++# GUEST_FREE_LEADS=3
+--- FLINTEL_ENV_REFERENCE.md (vs origin/main)
+--- /home/user/work/baseline/FLINTEL_ENV_REFERENCE.md	2026-12-15 11:44:12.920836052 +0000
++++ /home/user/work/p7/FLINTEL_ENV_REFERENCE.md	2026-12-15 21:27:45.432477530 +0000
+@@ -62,6 +62,23 @@
+ | `HN_FETCH_TIMEOUT_SECONDS` | 7 Search integrations | Overall deadline of one Hacker News fetch | No | `12` | default 12 | none | no |
+ | `HN_HITS_PER_PAGE` | 7 Search integrations | Hits per page | No | `50` | default | none | no |
+ | `HN_MAX_PAGES_PER_KEYWORD` | 7 Search integrations | Pages per keyword | No | `3` | default | none | no |
++| `GUEST_REPORTS_ENABLED` | 7 Search integrations | KILL SWITCH of the guest lead report on /get-leads. False or unset: the hero form behaves exactly as before (session + redirect to /leads/profile) and nothing new runs - this is the intended old flow. True but the salt below is missing/short, or the database/indexes are unavailable: NOT a silent fallback - the form shows a recoverable 503 and the log names the cause (`python3 tools/guest_report_doctor.py` checks an environment) | No | `false` | false until Phase 2 (the report page) ships | none off; PAID (model) + DB writes on | no |
++| `GUEST_REPORT_IP_SALT` | 7 Search integrations | REQUIRED when the report is enabled (>= 16 characters): secret salt of the IP and funnel hashes. Missing/short = reports cannot start (503 + an ERROR log naming this variable, never its value). Never log or commit it | Yes when enabled | unset | set a long random value | none | YES |
++| `GUEST_REPORT_LLM_ENABLED` | 7 Search integrations | Use the model to understand the business. False: only the deterministic "basic understanding" (no model call) | No | `true` | default | PAID when true | no |
++| `GUEST_REPORT_LLM_MODEL` | 7 Search integrations | Model for the guest-report profile call only; empty or invalid = `LLM_MODEL`. Set it when the log shows `model_not_found` (404) | No | empty | falls back to `LLM_MODEL` | per-token | no |
++| `GUEST_REPORT_LLM_TIMEOUT_SECONDS` | 7 Search integrations | Per-call timeout of the profile model call (1-60); one retry | No | `30` | default | none | no |
++| `GUEST_REPORT_LLM_MAX_TOKENS` | 7 Search integrations | Visible output token cap of the profile call, which now also returns up to 15 buyer-intent phrases (100-2000); LLM_REASONING_HEADROOM is added | No | `1100` | default | PAID | no |
++| `GUEST_REPORT_GUEST_DAILY_LIMIT` | 7 Search integrations | Reports per guest cookie per UTC day | No | `3` | default | bounds cost | no |
++| `GUEST_REPORT_IP_DAILY_LIMIT` | 7 Search integrations | Reports per salted-hash of client IP per UTC day | No | `10` | default | bounds cost | no |
++| `GUEST_REPORT_GLOBAL_DAILY_CAP` | 7 Search integrations | New (non-cached) reports per UTC day, all visitors | No | `100` | default | bounds cost | no |
++| `GUEST_REPORT_VALID_DAYS` | 7 Search integrations | How long a report link works | No | `7` | default | none | no |
++| `GUEST_REPORT_RETENTION_DAYS` | 7 Search integrations | Days after creation when a TTL index physically deletes the row (never less than the validity) | No | `30` | default | none | no |
++| `GUEST_REPORT_CACHE_HOURS` | 7 Search integrations | A finished report for the same domain is copied instead of re-run (0 = off) | No | `24` | default | saves cost | no |
++| `GUEST_REPORT_LEASE_SECONDS` | 7 Search integrations | Lease of the running job (a lapsed lease marks the report failed) | No | `60` | default | none | no |
++| `GUEST_REPORT_QUEUE_SECONDS` | 7 Search integrations | A report still queued after this long is marked failed | No | `120` | default | none | no |
++| `GUEST_REPORT_MAX_QUERIES` | 7 Search integrations | Search queries each source gets from one guest report (1-12; 12 is Hacker News's own cap, 6 restores the old number). Signed-in lead scans always use 6 | No | `12` | default | bounds load | no |
++| `GUEST_REPORT_MAX_JOBS` | 7 Search integrations | Report jobs running at once per process (1-32) | No | `4` | default | bounds load | no |
++| `GUEST_FREE_LEADS` | 7 Search integrations | Leads a guest sees in part on the report page (used from Phase 2) | No | `3` | default | none | no |
+ | `RAPIDAPI_GOOGLE_HOST` | 7 Search integrations | Paid Google-discovery host | No | `google-search116.p.rapidapi.com` | UNSET | PAID | no |
+ | `RAPIDAPI_KEY` | 7 Search integrations | Paid Google-discovery service key | No | unset | UNSET | PAID | YES |
+ | `RECENT_DEFAULT_WINDOW_DAYS` | 7 Search integrations | Default recency window | No | `30` | default 30 | none | no |
