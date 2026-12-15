@@ -34,10 +34,12 @@ class HackerNewsConnector:
     def __init__(self, http_get=None, now=None):
         self.http_get, self.now = http_get, now
 
+    max_queries = 6                                # a guest report raises it on its own instances (report_job); every other caller keeps 6
+
     def fetch(self, concepts, since_days, limit):
         now = self.now or datetime.now(timezone.utc)
         start, end = hackernews_live.window_bounds(since_days, None, now)
-        records, status = hackernews_live.fetch(_queries(concepts), pool_n=int(limit), start=start, end=end, by_date=True,
+        records, status = hackernews_live.fetch(_queries(concepts, self.max_queries), pool_n=int(limit), start=start, end=end, by_date=True,
                                                 http_get=self.http_get, now=now)
         state = status.get("state") or "failed"
         detail = {"ok": "Live search of Hacker News stories (comments are not searched).",
@@ -50,11 +52,13 @@ class HackerNewsConnector:
 class StoredRedditConnector:
     key, label, retrieval_path = "reddit", "Reddit", "historical"
 
+    max_queries = 6                                # a guest report raises it on its own instances (report_job); every other caller keeps 6
+
     def __init__(self, search):
         self.search = search                       # search(queries, since_days, limit) -> list of stored post dicts; may raise
 
     def fetch(self, concepts, since_days, limit):
-        queries = _queries(concepts)
+        queries = _queries(concepts, self.max_queries)
         if not queries:
             return {"status": "skipped", "records": [], "detail": "No usable search terms."}
         try:
