@@ -58,10 +58,10 @@ def test_request_shape_is_strict_json_schema_nothing_stored_no_tools_per_call_ti
     _build(post)
     c = post.calls[0]
     p = c["payload"]
-    assert c["timeout"] == 20 and p["store"] is False and "tools" not in p
+    assert c["timeout"] == 30 and p["store"] is False and "tools" not in p
     assert p["text"]["format"]["type"] == "json_schema" and p["text"]["format"]["strict"] is True
     assert p["text"]["format"]["schema"]["additionalProperties"] is False
-    assert p["max_output_tokens"] == 700 + ai_profile.config.LLM_REASONING_HEADROOM
+    assert p["max_output_tokens"] == 1100 + ai_profile.config.LLM_REASONING_HEADROOM
     assert "<<<BUSINESS_TEXT" in p["input"] and "untrusted DATA" in p["instructions"]
 
 
@@ -91,7 +91,7 @@ def test_one_retry_recovers_from_a_first_failure():
     post = _Post(TimeoutError("slow"), _resp(GOOD))
     out, _ = _build(post)
     assert len(post.calls) == 2 and out["mode"] == "ai" and out["attempts"] == 2
-    assert all(c["timeout"] == 20 for c in post.calls)
+    assert all(c["timeout"] == 30 for c in post.calls)
 
 
 def test_timeouts_and_http_errors_never_raise_and_fall_back():
@@ -161,7 +161,7 @@ def test_every_field_is_clamped_and_control_characters_removed():
 def test_invalid_environment_values_use_the_defaults(monkeypatch):
     monkeypatch.setenv("GUEST_REPORT_LLM_TIMEOUT_SECONDS", "abc")
     monkeypatch.setenv("GUEST_REPORT_LLM_MAX_TOKENS", "99999")
-    assert ai_profile.timeout_seconds() == 20 and ai_profile.max_tokens() == 700
+    assert ai_profile.timeout_seconds() == 30 and ai_profile.max_tokens() == 1100
     monkeypatch.setenv("GUEST_REPORT_LLM_TIMEOUT_SECONDS", "8")
     assert ai_profile.timeout_seconds() == 8
 
