@@ -1,0 +1,394 @@
+ALL CHANGES 15 Dec 2026 - guest report phases 1-3 combined, on top of origin/main 2aa4f827.
+Apply this ZIP's files over the repo, then delete the files in DELETE_FILES_DEC15_ALL.txt (loader cleanup, approved Option B).
+GUEST_REPORTS_ENABLED stays false by default; no committing/pushing was done.
+
+=== EXISTING repo files modified: exact diff vs origin/main ===
+
+diff --git a/.env.example b/.env.example
+index 58d4509c..cb25b89e 100644
+--- a/.env.example
++++ b/.env.example
+@@ -83,3 +83,21 @@ LEMONSQUEEZY_TEST_MODE=true
+ # quotations and coverage, added to answers after the integrity checks. OFF by default (answers are unchanged); set true to turn it on.
+ # SIGNAL_REPORT_ENABLED=false
+ # ZERO_RESULT_MYSQL_PROBE_ENABLED=false   # bounded read-only MySQL coverage probe for zero-result explanations (see FLINTEL_MASTER_AUDIT.md)
++
++# ── Guest lead report on /get-leads (guest_report.py, ai_profile.py, report_job.py, report_routes.py). OFF unless GUEST_REPORTS_ENABLED is true.
++# When off, the hero form behaves exactly as before (session + redirect to /leads/profile). It also stays OFF, with a log line, when the salt is missing.
++# GUEST_REPORTS_ENABLED=false
++# GUEST_REPORT_IP_SALT=            # REQUIRED when enabled, >= 16 random characters (salts the IP / funnel hashes; no raw IP is ever stored)
++# GUEST_REPORT_LLM_ENABLED=true    # false = deterministic "basic understanding" only, no model call
++# GUEST_REPORT_LLM_TIMEOUT_SECONDS=20
++# GUEST_REPORT_LLM_MAX_TOKENS=700
++# GUEST_REPORT_GUEST_DAILY_LIMIT=3
++# GUEST_REPORT_IP_DAILY_LIMIT=10
++# GUEST_REPORT_GLOBAL_DAILY_CAP=100
++# GUEST_REPORT_VALID_DAYS=7        # how long a report link works
++# GUEST_REPORT_RETENTION_DAYS=30   # a Mongo TTL index physically deletes the row this many days after creation
++# GUEST_REPORT_CACHE_HOURS=24      # reuse a finished report for the same domain (copied, never shared); 0 = off
++# GUEST_REPORT_LEASE_SECONDS=60
++# GUEST_REPORT_QUEUE_SECONDS=120
++# GUEST_REPORT_MAX_JOBS=4
++# GUEST_FREE_LEADS=3
+diff --git a/FLINTEL_ENV_REFERENCE.md b/FLINTEL_ENV_REFERENCE.md
+index 6f5ed8aa..ecba9bb8 100644
+--- a/FLINTEL_ENV_REFERENCE.md
++++ b/FLINTEL_ENV_REFERENCE.md
+@@ -62,6 +62,21 @@ Generated from the code on branch `feature/search-modes-universal-intelligence`:
+ | `HN_FETCH_TIMEOUT_SECONDS` | 7 Search integrations | Overall deadline of one Hacker News fetch | No | `12` | default 12 | none | no |
+ | `HN_HITS_PER_PAGE` | 7 Search integrations | Hits per page | No | `50` | default | none | no |
+ | `HN_MAX_PAGES_PER_KEYWORD` | 7 Search integrations | Pages per keyword | No | `3` | default | none | no |
++| `GUEST_REPORTS_ENABLED` | 7 Search integrations | KILL SWITCH of the guest lead report on /get-leads. False: the hero form behaves exactly as before (session + redirect to /leads/profile) and nothing new runs. Also off, with a log line, when the salt below is missing | No | `false` | false until Phase 2 (the report page) ships | none off; PAID (model) + DB writes on | no |
++| `GUEST_REPORT_IP_SALT` | 7 Search integrations | REQUIRED when the report is enabled (>= 16 characters): secret salt of the IP and funnel hashes. Never log or commit it | Yes when enabled | unset | set a long random value | none | YES |
++| `GUEST_REPORT_LLM_ENABLED` | 7 Search integrations | Use the model to understand the business. False: only the deterministic "basic understanding" (no model call) | No | `true` | default | PAID when true | no |
++| `GUEST_REPORT_LLM_TIMEOUT_SECONDS` | 7 Search integrations | Per-call timeout of the profile model call (1-60); one retry | No | `20` | default | none | no |
++| `GUEST_REPORT_LLM_MAX_TOKENS` | 7 Search integrations | Visible output token cap of the profile call (100-2000); LLM_REASONING_HEADROOM is added | No | `700` | default | PAID | no |
++| `GUEST_REPORT_GUEST_DAILY_LIMIT` | 7 Search integrations | Reports per guest cookie per UTC day | No | `3` | default | bounds cost | no |
++| `GUEST_REPORT_IP_DAILY_LIMIT` | 7 Search integrations | Reports per salted-hash of client IP per UTC day | No | `10` | default | bounds cost | no |
++| `GUEST_REPORT_GLOBAL_DAILY_CAP` | 7 Search integrations | New (non-cached) reports per UTC day, all visitors | No | `100` | default | bounds cost | no |
++| `GUEST_REPORT_VALID_DAYS` | 7 Search integrations | How long a report link works | No | `7` | default | none | no |
++| `GUEST_REPORT_RETENTION_DAYS` | 7 Search integrations | Days after creation when a TTL index physically deletes the row (never less than the validity) | No | `30` | default | none | no |
++| `GUEST_REPORT_CACHE_HOURS` | 7 Search integrations | A finished report for the same domain is copied instead of re-run (0 = off) | No | `24` | default | saves cost | no |
++| `GUEST_REPORT_LEASE_SECONDS` | 7 Search integrations | Lease of the running job (a lapsed lease marks the report failed) | No | `60` | default | none | no |
++| `GUEST_REPORT_QUEUE_SECONDS` | 7 Search integrations | A report still queued after this long is marked failed | No | `120` | default | none | no |
++| `GUEST_REPORT_MAX_JOBS` | 7 Search integrations | Report jobs running at once per process (1-32) | No | `4` | default | bounds load | no |
++| `GUEST_FREE_LEADS` | 7 Search integrations | Leads a guest sees in part on the report page (used from Phase 2) | No | `3` | default | none | no |
+ | `RAPIDAPI_GOOGLE_HOST` | 7 Search integrations | Paid Google-discovery host | No | `google-search116.p.rapidapi.com` | UNSET | PAID | no |
+ | `RAPIDAPI_KEY` | 7 Search integrations | Paid Google-discovery service key | No | unset | UNSET | PAID | YES |
+ | `RECENT_DEFAULT_WINDOW_DAYS` | 7 Search integrations | Default recency window | No | `30` | default 30 | none | no |
+diff --git a/get_leads_routes.py b/get_leads_routes.py
+index 29c7d3de..7a20b625 100644
+--- a/get_leads_routes.py
++++ b/get_leads_routes.py
+@@ -15,8 +15,11 @@ from fastapi import APIRouter, Request
+ from fastapi.responses import RedirectResponse
+ 
+ import business_profile
+-from index import log, templates
+-from routes import _SEO_CACHE, _site_base_url
++import funnel
++import guest_report
++import report_job
++from index import get_anon_id, log, templates
++from routes import _SEO_CACHE, _client_ip, _site_base_url
+ 
+ router = APIRouter()
+ 
+@@ -26,10 +29,14 @@ ERROR_TEXT = "Enter a valid website address, for example acme.com."
+ _NO_STORE = {"Cache-Control": "no-store"}
+ 
+ 
+-def _context(request: Request, *, form_id: str = "", value: str = "", error: str = "") -> dict:
++def _context(request: Request, *, form_id: str = "", value: str = "", error: str = "", describe_value: str = "", describe_location: str = "",
++             describe_error: str = "") -> dict:
+     base = _site_base_url(request)
+     return {"canonical_url": base + "/get-leads", "og_image_url": base + "/og-card.png",
+-            "form_id": form_id, "form_value": value, "form_error": error}
++            "form_id": form_id, "form_value": value, "form_error": error,
++            # "No website? Describe your business" exists only while guest reports are on (the page is byte-identical with them off)
++            "describe_enabled": guest_report.active(), "describe_value": describe_value, "describe_location": describe_location,
++            "describe_error": describe_error}
+ 
+ 
+ @router.get("/get-leads", include_in_schema=False)
+@@ -50,8 +57,97 @@ async def get_leads_start(request: Request):
+         return templates.TemplateResponse(
+             request, "get-leads.html", _context(request, form_id=form_id, value=raw[:300], error=ERROR_TEXT),
+             status_code=422, headers=_NO_STORE)
++    started = _start_guest_report(request, website, form_id, raw)
++    if started is not None:
++        return started
+     try:
+         request.session[PENDING_KEY] = website
+     except Exception as exc:                                   # no session middleware (never in production): continue without it
+         log.warning(f"get-leads: could not keep the website in the session: {exc}")
+     return RedirectResponse("/leads/profile", status_code=303)
++
++
++def _start_guest_report(request: Request, website: str, form_id: str, raw: str):
++    """(GUEST REPORT) Returns a Response when a guest report was started (303 to /report/{id}) or refused by a limit (429), or None when the
++    feature is off or cannot run safely - the caller then does exactly what it always did (session + redirect to /leads/profile).
++    Nothing here fetches the URL: the report job does, on its own thread, through safe_fetch."""
++    if not guest_report.active():
++        return None
++    store = guest_report.default_store()
++    if store is None:                                              # indexes missing / database unavailable: fail closed to the old behaviour
++        return None
++    try:
++        domain = guest_report.domain_of(website)
++        if not domain:
++            return None
++        guest = get_anon_id(request)
++        ip_hash = guest_report.hash_value("ip", _client_ip(request))      # the raw address is never stored or logged
++        funnel.track("url_submitted", None, guest)
++        cached = store.find_cached(domain)
++        ok, reason = store.claim_limits(guest, ip_hash, count_global=cached is None)
++        if not ok:
++            return templates.TemplateResponse(
++                request, "get-leads.html",
++                _context(request, form_id=form_id, value=raw[:300], error=guest_report.LIMIT_MESSAGES[reason]),
++                status_code=429, headers=_NO_STORE)
++        if cached:
++            doc = store.clone(cached, guest)
++            funnel.track("report_started", doc["report_id"], guest)
++            funnel.track("report_finished", doc["report_id"], guest)
++        else:
++            doc = store.create(guest, "url", domain=domain)
++            report_job.start(doc["report_id"])
++        return RedirectResponse(f"/report/{doc['report_id']}", status_code=303)
++    except Exception as exc:
++        log.warning(f"get-leads: guest report could not start ({type(exc).__name__}); using the sign-in handoff")
++        return None
++
++
++DESCRIBE_ERROR = "Describe what you sell in a sentence, for example: we make invoicing software for freelancers."
++MIN_DESCRIPTION = 10
++
++
++@router.post("/get-leads/describe", include_in_schema=False)
++async def get_leads_describe(request: Request):
++    """(GUEST REPORT) The no-website path: one line about the business plus an optional place. Creates a description-based report. NOTHING is
++    fetched (there is no URL). Off (flag false / unsafe) = back to the landing page, nothing stored."""
++    if not guest_report.active():
++        return RedirectResponse("/get-leads", status_code=303)
++    store = guest_report.default_store()
++    if store is None:
++        return RedirectResponse("/get-leads", status_code=303)
++    form = await request.form()
++    text = " ".join(str(form.get("description") or "").split())[:300]
++    place = " ".join(str(form.get("location") or "").split())[:80]
++    if len(text) < MIN_DESCRIPTION:
++        return templates.TemplateResponse(request, "get-leads.html",
++                                          _context(request, describe_value=text, describe_location=place, describe_error=DESCRIBE_ERROR),
++                                          status_code=422, headers=_NO_STORE)
++    try:
++        guest = get_anon_id(request)
++        ip_hash = guest_report.hash_value("ip", _client_ip(request))
++        funnel.track("description_submitted", None, guest)
++        ok, reason = store.claim_limits(guest, ip_hash, count_global=True)
++        if not ok:
++            return templates.TemplateResponse(request, "get-leads.html",
++                                              _context(request, describe_value=text, describe_location=place, describe_error=guest_report.LIMIT_MESSAGES[reason]),
++                                              status_code=429, headers=_NO_STORE)
++        doc = store.create(guest, "description", description=(text + (f" Based in {place}." if place else "")))
++        report_job.start(doc["report_id"])
++        return RedirectResponse(f"/report/{doc['report_id']}", status_code=303)
++    except Exception as exc:
++        log.warning(f"get-leads: description report could not start ({type(exc).__name__})")
++        return RedirectResponse("/get-leads", status_code=303)
++
++
++@router.get("/get-leads/signup", include_in_schema=False)
++def get_leads_signup(request: Request):
++    """(GUEST REPORT) "Sign up" for someone with no website and no report: straight to the sign-up block, then /onboarding with empty fields.
++    The path to return to is remembered in the signed session (post_login.safe_next allowlists "/onboarding")."""
++    if not guest_report.active():
++        return RedirectResponse("/get-leads", status_code=303)
++    try:
++        request.session["post_login_next"] = "/onboarding"
++    except Exception:
++        pass
++    return templates.TemplateResponse(request, "guest_signup.html", {}, headers={"Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow"})
+diff --git a/index.py b/index.py
+index 2f34c6d7..b42e1922 100644
+--- a/index.py
++++ b/index.py
+@@ -2965,6 +2965,10 @@ import lead_routes  # (LEAD MVP) the lead-generation pages: /leads ...
+ app.include_router(lead_routes.router)
+ import get_leads_routes  # public landing page /get-leads (static render; URL handoff via the session)
+ app.include_router(get_leads_routes.router)
++import report_routes  # (GUEST REPORT) /report/{id}/status; nothing here runs unless GUEST_REPORTS_ENABLED is true and the report row exists
++app.include_router(report_routes.router)
++import onboarding_routes
++app.include_router(onboarding_routes.router)
+ 
+ if __name__ == "__main__":
+     import uvicorn
+diff --git a/lead_engine.py b/lead_engine.py
+index 2d2035e9..de02c182 100644
+--- a/lead_engine.py
++++ b/lead_engine.py
+@@ -70,7 +70,7 @@ def offer_phrase(user: dict, max_words: int = 7) -> str:
+ def search_concepts(profile: dict, limit: int = 12) -> list:
+     """Business-specific search concepts of the eight kinds the product needs. Built only from the user's own words and the derived terms;
+     no model is called. Each: {"id", "type", "query", "keywords"}. The query is what a buyer might write, not a keyword dump."""
+-    user = (profile or {}).get("user") or {}
++    user = lead_intent.effective_user(profile)
+     d = (profile or {}).get("derived") or {}
+     offer = offer_phrase(user) or " ".join(d.get("offering_terms", [])[:3])
+     audience = (str(user.get("ideal_customers") or "").split(",")[0].strip()[:50])
+@@ -184,7 +184,7 @@ def recency_of(rec: dict, now: datetime) -> str:
+ 
+ 
+ def _geo(rec: dict, profile: dict):
+-    geo = ((profile or {}).get("user") or {}).get("geography") or {}
++    geo = lead_intent.effective_user(profile).get("geography") or {}
+     if geo.get("scope") not in ("city", "region") or not geo.get("places"):
+         return "not_required", None
+     hay = " ".join(str(x or "") for x in (rec.get("title"), rec.get("text"), rec.get("community"), rec.get("url"))).lower()
+@@ -218,7 +218,7 @@ _GUARD_REASON = {"vendor": "The author is promoting their own product or service
+ def qualify(rec: dict, profile: dict, now: datetime, sig: dict = None) -> dict:
+     """The lead record for ONE normalised post: the dimensions, the label, the exact evidence and the reasons. Never raises.
+     Two independent signals decide (see lead_intent): the author's need FRAME and the alignment with THIS business's profile."""
+-    user = (profile or {}).get("user") or {}
++    user = lead_intent.effective_user(profile)
+     sig = sig or lead_intent.signature(profile)
+     full = (rec["title"] + "\n" + rec["text"]).strip() if rec["text"] and rec["text"] != rec["title"] else rec["title"]
+     a = lead_intent.analyze(rec["title"], rec["text"], profile, sig)
+@@ -329,8 +329,8 @@ def sort_key(lead: dict):
+ 
+ 
+ def outreach_opener(lead: dict, profile: dict) -> str:
+-    """A short, editable opener built ONLY from the post and the user's own description. It never claims familiarity, results or features."""
+-    user = (profile or {}).get("user") or {}
++    """A short, editable opener built ONLY from the post and the user's own description (AI-derived facts only fill what the user left empty). It never claims familiarity, results or features."""
++    user = lead_intent.effective_user(profile)
+     name = user.get("business_name") or "our team"
+     where = {"reddit": f"on Reddit{(' (r/' + lead['community'] + ')') if lead.get('community') else ''}", "hackernews": "on Hacker News"}.get(lead.get("platform"), "online")
+     topic = (lead.get("title") or "").strip().rstrip(".?!")[:110]
+diff --git a/lead_intent.py b/lead_intent.py
+index 71dea681..278ce9bb 100644
+--- a/lead_intent.py
++++ b/lead_intent.py
+@@ -100,9 +100,29 @@ def _capitalised(text: str):
+     return out
+ 
+ 
++_AI_FILL_KEYS = ("sells", "ideal_customers", "problems_solved", "product_terms", "competitors")
++
++
++def effective_user(profile: dict) -> dict:
++    """The business facts the engine works from: `profile["user"]` exactly as typed, with the clearly separate `profile["ai"]` block used ONLY to
++    fill facts the user left empty. A fact the user typed always wins and is never changed; a profile without an "ai" block (every profile that
++    exists today) returns its "user" dict itself, unchanged. AI facts never add exclusions."""
++    user = (profile or {}).get("user") or {}
++    ai = (profile or {}).get("ai")
++    if not isinstance(ai, dict) or not ai:
++        return user
++    merged = dict(user)
++    for key in _AI_FILL_KEYS:
++        if not merged.get(key) and ai.get(key):
++            merged[key] = ai[key]
++    if not merged.get("geography") and isinstance(ai.get("geography"), dict):
++        merged["geography"] = ai["geography"]
++    return merged
++
++
+ def signature(profile: dict) -> dict:
+-    """The business as alignment data, built ONLY from the user's own words (`profile["user"]`)."""
+-    u = (profile or {}).get("user") or {}
++    """The business as alignment data, built from the user's own words (`profile["user"]`); AI-derived facts (`profile["ai"]`) only fill what the user left empty."""
++    u = effective_user(profile)
+     sells = str(u.get("sells") or "")
+     ident = []                                                           # each: frozenset(stems) that must ALL appear (a phrase) -> weight 2
+     for phrase in list(u.get("product_terms") or []) + list(u.get("competitors") or []):
+diff --git a/lead_routes.py b/lead_routes.py
+index 77683f54..efb3cfc8 100644
+--- a/lead_routes.py
++++ b/lead_routes.py
+@@ -278,6 +278,9 @@ def leads_detail(request: Request, lead_id: str):
+     if not lead:
+         return RedirectResponse("/leads/my", status_code=303)
+     lead = lead_engine.refresh_lead(lead, _now())
++    if lead.get("from_guest_report"):                           # (GUEST REPORT) funnel: first lead opened from a claimed report; never affects the page
++        import guest_claim
++        guest_claim.note_first_lead_opened(lead.get("from_guest_report"), owner)
+     return _render(request, "leads_detail.html", user, nav="my", lead=lead, statuses=lead_store.STATUSES)
+ 
+ 
+diff --git a/routes.py b/routes.py
+index 30dc290b..d93a4ad9 100644
+--- a/routes.py
++++ b/routes.py
+@@ -78,6 +78,7 @@ class StreamingResponse(_StarletteStreamingResponse):
+             if self._source_generator is not None:
+                 _close_stream_generator_when_idle(self._source_generator)
+ 
++import post_login                                       # exact allowlist for the remembered post-sign-in path
+ import config                                          # <-- SCAN FIX step 4: live flag reads
+ import flintel
+ import google as google_search   # the new google.py module — needed here
+@@ -1130,8 +1131,9 @@ def home(request: Request):
+     _next = request.session.get("post_login_next")
+     if _next and get_current_user(request):
+         request.session.pop("post_login_next", None)
+-        if isinstance(_next, str) and _next.startswith("/leads") and not _next.startswith("//"):
+-            return RedirectResponse(_next, status_code=303)
++        _safe = post_login.safe_next(_next)                     # exact allowlist (/leads pages, /report/<id>/claim, /onboarding)
++        if _safe:
++            return RedirectResponse(_safe, status_code=303)
+ 
+     # (STALE-SESSION FIX) Mirrors new_chat()'s own
+     # request.session.pop("active_chat_id", None) — visiting the bare
+@@ -4039,8 +4041,9 @@ def _post_auth_target(request: Request, resume_chat, email) -> str:
+     """Where to land after signing in: that conversation if (and only if) it now belongs to the signed-in
+     account, otherwise the normal home page. Idempotent: a duplicate callback lands on the same place."""
+     _next = request.session.pop("post_login_next", None)      # (LEAD MVP) the /leads page the visitor tried to open before signing in
+-    if isinstance(_next, str) and _next.startswith("/leads") and not _next.startswith("//"):
+-        return _next
++    _safe = post_login.safe_next(_next)                         # exact allowlist (/leads pages, /report/<id>/claim, /onboarding)
++    if _safe:
++        return _safe
+     if resume_chat:
+         try:
+             if get_chat_session(resume_chat, email):
+diff --git a/templates/get-leads.html b/templates/get-leads.html
+index 5d565538..2347c2bf 100644
+--- a/templates/get-leads.html
++++ b/templates/get-leads.html
+@@ -315,7 +315,24 @@
+       <h1 id="hero-title">Find people already asking for what you sell.</h1>
+       <p class="sub">Paste your website. Flintel learns your business and finds public Reddit and Hacker News posts where buyers ask for a tool, a provider or a recommendation, each with the exact quote and a link to the source.</p>
+       <div class="hero-form">
+-        {{ url_form('hero', form_id, form_value, form_error, 'Your website address', 'Find my leads') }}
++        {{ url_form('hero', form_id, form_value, form_error, 'Your website address', 'Find my leads') }}{% if describe_enabled %}<style>
++  .nosite { margin-top:12px; } .nosite summary { list-style:none; cursor:pointer; display:inline-flex; align-items:center; min-height:44px; }
++  .nosite summary::-webkit-details-marker { display:none; }
++  .nosite-form { display:grid; gap:8px; margin-top:12px; max-width:640px; }
++  .nosite-form input { min-height:44px; padding:10px 12px; font:inherit; border:1px solid var(--c-line-strong); border-radius:var(--radius-field); width:100%; }
++  .nosite-form input:focus-visible, .nosite summary:focus-visible { outline:3px solid var(--c-focus); outline-offset:2px; }
++        </style>
++        <details class="nosite"{% if describe_error or describe_value %} open{% endif %}><summary class="btn btn-secondary">No website? Describe your business</summary>
++          <form class="nosite-form" method="post" action="/get-leads/describe" novalidate>
++            <label class="vh" for="d-text">What does your business sell?</label>
++            <input id="d-text" name="description" type="text" maxlength="300" placeholder="We make invoicing software for freelancers" value="{{ describe_value }}" aria-describedby="d-hint{% if describe_error %} d-error{% endif %}"{% if describe_error %} aria-invalid="true"{% endif %}>
++            <label class="vh" for="d-place">Where do you serve? (optional)</label>
++            <input id="d-place" name="location" type="text" maxlength="80" placeholder="Where you serve (optional)" value="{{ describe_location }}">
++            <p class="form-error" id="d-error" role="alert"{% if not describe_error %} hidden{% endif %}>{{ describe_error }}</p>
++            <p class="form-hint" id="d-hint">One line is enough. We never fetch anything for this.</p>
++            <button class="btn btn-primary" type="submit">Find my leads</button> <a class="btn btn-secondary" href="/get-leads/signup">Just sign up</a>
++          </form>
++        </details>{% endif %}
+         <div class="hero-actions"><a class="btn btn-secondary" href="#how">See how it works</a></div>
+       </div>
+       <!-- PLACEHOLDER: decorative pixel strip occupying the 1440x128 slot of the design's mascot illustration (no third-party artwork) -->
+
+=== NEW files ===
+ai_profile.py
+funnel.py
+guest_claim.py
+guest_report.py
+onboarding_routes.py
+post_login.py
+report_job.py
+report_page.py
+report_routes.py
+templates/_guest_auth.html
+templates/guest_signup.html
+templates/onboarding.html
+templates/report.html
+tests/guest_report_fakes.py
+tests/test_ai_profile.py
+tests/test_guest_claim_flow.py
+tests/test_guest_email_flow_browser.py
+tests/test_guest_report_routes.py
+tests/test_guest_report_store.py
+tests/test_guest_report_tools.py
+tests/test_lead_ai_profile_merge.py
+tests/test_onboarding_and_no_website.py
+tests/test_post_login.py
+tests/test_report_cost_estimate.py
+tests/test_report_job.py
+tests/test_report_page.py
+tools/funnel_summary.py
+tools/report_quality_sample.py
