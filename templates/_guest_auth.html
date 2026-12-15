@@ -1,0 +1,48 @@
+{#- The sign-up / sign-in block shared by the report page and the no-website sign-up page. Variables: auth_google (href), auth_bind (POST url or empty),
+    auth_title, auth_text. Uses only the existing endpoints. -#}
+  <section class="block card" id="signup" aria-labelledby="h-signup">
+    <h2 id="h-signup">{{ auth_title or 'Open your leads with a free account' }}</h2>
+    <p>{{ auth_text or 'See the source links, open every lead and keep your results.' }}</p>
+    <div class="cta"><a class="btn btn-primary" id="cta-signup" href="{{ auth_google }}">Continue with Google</a>
+      <button class="btn" type="button" id="cta-email" aria-expanded="false" aria-controls="auth-panel" data-open="signup">Sign up with email</button>
+      <button class="btn" type="button" id="cta-signin" aria-expanded="false" aria-controls="auth-panel" data-open="signin">Sign in</button></div>
+    <div id="auth-panel" hidden>
+      <form id="f-email" novalidate><label class="field" for="a-email"><span>Email</span><input id="a-email" name="email" type="email" autocomplete="email" required></label>
+        <label class="field" id="w-pass" for="a-pass" hidden><span>Password</span><input id="a-pass" name="password" type="password" autocomplete="current-password" minlength="8"></label>
+        <label class="field" id="w-code" for="a-code" hidden><span>6-digit code from your email</span><input id="a-code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6"></label>
+        <label class="field" id="w-pass2" for="a-pass2" hidden><span>Confirm password</span><input id="a-pass2" name="confirm_password" type="password" autocomplete="new-password" minlength="8"></label>
+        <p class="msg" id="a-msg" role="alert"></p><button class="btn btn-primary" type="submit" id="a-go">Send my code</button></form></div>
+  </section>
+  <script>
+  (function () {
+    var mode = 'signup', step = 'email', $ = function (i) { return document.getElementById(i); };
+    var panel = $('auth-panel'), msg = $('a-msg'), go = $('a-go');
+    function show(id, on) { $(id).hidden = !on; }
+    function render() {
+      show('w-pass', mode === 'signin' || step === 'password'); show('w-code', step === 'code'); show('w-pass2', step === 'password');
+      $('a-pass').autocomplete = mode === 'signin' ? 'current-password' : 'new-password';
+      go.textContent = mode === 'signin' ? 'Sign in' : step === 'email' ? 'Send my code' : step === 'code' ? 'Verify code' : 'Create account';
+      $('cta-email').setAttribute('aria-expanded', String(!panel.hidden && mode === 'signup')); $('cta-signin').setAttribute('aria-expanded', String(!panel.hidden && mode === 'signin'));
+    }
+    var BIND = {{ (auth_bind or '') | tojson }};
+    var bindP = null;
+    function bind() { if (BIND && !bindP) { try { bindP = fetch(BIND, { method: 'POST', credentials: 'same-origin' }).catch(function () {}); } catch (e) { bindP = null; } } }
+    function open(m) { bind(); mode = m; step = 'email'; panel.hidden = false; msg.textContent = ''; msg.className = 'msg'; render(); $('a-email').focus(); }
+    Array.prototype.forEach.call(document.querySelectorAll('[data-open]'), function (b) {
+      b.addEventListener('click', function (e) { e.preventDefault(); open(b.getAttribute('data-open')); if (b.id === 'top-signin') { $('signup').scrollIntoView(); } });
+    });
+    function post(path, data) {
+      return (bindP || Promise.resolve()).then(function () { return fetch(path, { method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams(data).toString(), credentials: 'same-origin' }); }).then(function (r) { return r.json().catch(function () { return { ok: false, error: 'Something went wrong. Please try again.' }; }); });
+    }
+    function fail(j) { msg.className = 'msg'; msg.textContent = (j && j.error) || 'Something went wrong. Please try again.'; go.disabled = false; }
+    function done(j) { if (j && j.ok) { location.href = j.redirect || '/'; } else { fail(j); } }
+    $('f-email').addEventListener('submit', function (e) {
+      e.preventDefault(); msg.textContent = ''; go.disabled = true; var email = $('a-email').value.trim();
+      if (mode === 'signin') { post('/login', { email: email, password: $('a-pass').value }).then(done); return; }
+      if (step === 'email') { post('/signup/code', { email: email }).then(function (j) { go.disabled = false; if (j.ok) { step = 'code'; msg.className = 'msg ok'; msg.textContent = 'We sent a code to ' + email + '.'; render(); $('a-code').focus(); } else { fail(j); } }); }
+      else if (step === 'code') { post('/signup/verify', { email: email, code: $('a-code').value.trim() }).then(function (j) { go.disabled = false; if (j.ok) { step = 'password'; msg.textContent = ''; render(); $('a-pass').focus(); } else { fail(j); } }); }
+      else { post('/signup', { password: $('a-pass').value, confirm_password: $('a-pass2').value }).then(done); }
+    });
+  })();
+  </script>
