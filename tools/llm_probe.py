@@ -14,7 +14,7 @@ reported only as set / not set and whether it looks like a key.
 How to read it:
   minimal OK,  full OK       -> the call works now; the earlier failures were intermittent (rate limit / outage) - check the Render log timing
   minimal 401                -> the key is invalid, revoked, or for another project (OPENAI_API_KEY)
-  minimal 404 / model code   -> the model name or access is wrong (LLM_MODEL) or OPENAI_RESPONSES_URL points at the wrong place
+  minimal 404 model_not_found -> the model name is wrong or this key has no access to it (set GUEST_REPORT_LLM_MODEL, or LLM_MODEL) or OPENAI_RESPONSES_URL points at the wrong place
   minimal 429                -> quota / billing or rate limit (error code insufficient_quota vs rate_limit_exceeded)
   minimal OK,  full 400      -> a parameter or the strict schema is rejected for this model (error param says which)
   3xx                        -> OPENAI_RESPONSES_URL redirects (the app does not follow redirects)
@@ -84,10 +84,10 @@ def main(argv=None, send=None, out=print):
     config = ai_profile.config                      # the very settings object the app's profile call reads, so the probe cannot disagree with it
     key = getattr(config, "OPENAI_API_KEY", "") or ""
     url = getattr(config, "OPENAI_RESPONSES_URL", "")
-    model = getattr(config, "LLM_MODEL", "")
+    model = ai_profile.model_name()                 # the model the guest-report profile call really uses (GUEST_REPORT_LLM_MODEL, else LLM_MODEL)
     scheme_host_path = re.sub(r"[?#].*$", "", url)
     out(f"endpoint  : {scheme_host_path}   (OPENAI_RESPONSES_URL)")
-    out(f"model     : {model or '(empty)'}   (LLM_MODEL)")
+    out(f"model     : {model or '(empty)'}   (GUEST_REPORT_LLM_MODEL if set, else LLM_MODEL)")
     out(f"api key   : {'set' if key else 'NOT SET'}" + (f", {'looks like a key (sk-...)' if key.startswith('sk-') else 'does NOT start with sk-'}" if key else ""))
     out(f"app uses  : reasoning={getattr(config, 'LLM_REASONING_EFFORT', None)} headroom={getattr(config, 'LLM_REASONING_HEADROOM', None)} "
         f"timeout={ai_profile.timeout_seconds()}s output cap={ai_profile.max_tokens()}+headroom")
