@@ -83,7 +83,7 @@ def test_a_failed_index_build_means_not_ready_and_the_default_store_refuses(monk
     bad = gr.GuestReportStore(FakeCollection(fail_index=True), FakeCollection())
     with caplog.at_level("WARNING", logger="flintel"):
         assert bad.ensure_indexes() is False and bad.ready is False
-    assert "stay disabled" in caplog.text
+    assert "UNAVAILABLE" in caplog.text
     import sys, types
     db = types.SimpleNamespace(db3={gr.REPORTS_COLLECTION: FakeCollection(fail_index=True), gr.COUNTERS_COLLECTION: FakeCollection()})
     monkeypatch.setitem(sys.modules, "database", db)
