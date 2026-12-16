@@ -1,0 +1,62 @@
+CHANGELOG_RESCAN.txt - collector demand per domain + bounded re-scans of a claimed guest report
+(Named CHANGELOG_RESCAN.txt / DELETE_FILES_RESCAN.txt so they cannot overwrite the repo's own CHANGELOG.txt / DELETE_FILES.txt.)
+
+BASE: GitHub main, commit 84141198 (as you stated; the ZIP you gave had no .git folder, so I could not verify the hash myself).
+Checked present before starting: guest_report.py, report_job.py, tools/llm_probe.py, CHANGELOG_VIEW_POST.txt - all present.
+CONFLICTS: none. Every changed file was edited on top of that copy; DIFF_RESCAN.patch holds the exact diffs against it. index.py gains a small try/except block in the existing startup hook (the scheduler is looked up with getattr, so a stub scheduler or a failure can never block startup; the first full-suite run caught 21 browser-test errors from exactly this and it was fixed).
+Left as they are in main (not part of this task): tools/llm_probe.py (two-step version) and ai_profile.NO_RETRY_STATUSES.
+
+EVERYTHING IS OFF BY DEFAULT. With the flags off, run() adds no field and calls nothing new (test: test_flags_off_means_no_enqueue_and_no_new_fields_through_a_real_run).
+
+1. COLLECTOR DEMAND  GUEST_REPORT_ENQUEUE_COLLECTOR=false
+   When a URL report finishes in AI mode, guest_monitor.request_collection calls the existing logics.enqueue_search_job(topic_key="guest:<domain>", keywords, "reddit")
+   (keywords: stored buyer phrases, then product terms; de-duplicated; at most 20 and never above config.MAX_KEYWORDS).
+   - once per domain per 24 h: a marker document in the EXISTING counters collection (unique key+slot, delete_at = +24 h, removed by the existing TTL index);
+     two workers cannot both enqueue the same domain (tested with threads);
+   - global daily cap GUEST_REPORT_COLLECTOR_DAILY_CAP (default 20, NEW variable): the same atomic counter pattern as the report limits; a refused or repeated request gives its slot back;
+   - the result (state queued|recent|cap|failed|no_keywords|not_applicable, topic_key, keyword count, time) is written to report["collector"]; a failure never fails the report;
+   - description reports and basic-understanding reports never ask. Chat flow and logics.py untouched.
+   NOTE: this also runs for reports nobody claims (you asked for "when a report finishes"). Whether the external collector acts on the job is UNVERIFIED (it is not in this repo).
+
+2. BOUNDED RE-SCANS  GUEST_REPORT_RESCAN_ENABLED=false, GUEST_REPORT_RESCAN_MINUTES=15,60,360,1440, GUEST_REPORT_RESCAN_MAX_ACTIVE=100 (NEW variable)
+   - Monitoring starts when an account CLAIMS the report (guest_claim.claim -> guest_monitor.start), following your earlier decision "authenticated users after claim only".
+     If you meant every finished report, it is a one-line change (call start() from report_job.run instead) - tell me.
+   - The minutes are offsets AFTER THE CLAIM. Consecutive values must be at least 10 apart (a value that is not is dropped; an unusable setting falls back to the default); nothing is
+     scheduled at or after expires_at; the schedule ends after its last step.
+   - State: report["monitor"] {enabled, schedule, step, t0, next_scan_at, last_scan_at, scans, failures, last_status, new_last, stopped, lease_owner, lease_until}. report["status"] is never touched.
+   - One atomic find_one_and_update per report (guest_monitor.claim_due: due, not leased or lease expired, status done, unexpired) takes the lease (180 s). Two workers cannot both scan (tested with 8 racing threads x15).
+   - scheduler.py: second loop _guest_rescan_loop, started from the same index.py startup hook by start_guest_rescan_scheduler() behind its own flag (and the guest report flag).
+     It polls every 60 s, handles one report at a time per worker, and does nothing when the store is unavailable (no in-memory fallback). The trending cycle is unchanged.
+   - report_job.rescan: rebuilds the scan profile from the stored ai profile (NO model call, no Google, no collector request), same connectors/scan/quality guard as run(), then
+     guest_monitor.merge_leads: by source_id; an existing lead is replaced in place only by a stronger record (higher label, then higher score, then later date; a tie keeps the old one);
+     NEW leads are appended up to the existing 50-lead cap; no lead is ever removed or evicted (at the cap a new lead is simply not added).
+     counts.qualified / high_potential / label_counts_qualified / source_mix are recomputed from the merged list; other counts are left as they were.
+   - Failures: the leads are untouched, the same step is retried after 10 minutes, and after 3 failures in a row the report is no longer monitored (stopped="failures"). A success resets the count.
+   - No new collection, no new index (see "index" below), no logics.py change, no chat_id embedding cache.
+
+3. PAGE
+   - The count is the real unique merged count (len of the stored leads), as before. The 3 free leads, View Post and every lock are unchanged; locked leads' data still never reaches the HTML or JSON (tested).
+   - While (and only while) the loop's flag is on, the report is monitored, done, unexpired and has a next_scan_at before expires_at, the page says:
+     "Still gathering conversations for your business. Next check around <dd Mon, HH:MM UTC>. A check may find nothing new."  It says nothing about what a check found.
+     The copy checks the flag and the stored schedule; it cannot prove the loop is alive on some worker.
+
+FILES: new guest_monitor.py, tests/test_guest_rescan.py; modified report_job.py, scheduler.py, index.py, guest_claim.py, report_page.py, templates/report.html,
+tests/test_report_page.py (the view-model whitelist test now also allows the new key "monitoring"; nothing else in it changed), .env.example, FLINTEL_ENV_REFERENCE.md.
+guest_report.py is NOT modified (guest_monitor uses its existing counters, _claim and _give_back).
+
+INDEX: none added. claim_due filters the reports collection (about 100 reports/day x 30 days retention at the default global cap) once a minute per worker; that is small. A partial index on
+monitor.next_scan_at would help only if that collection grows far beyond it - not included, as agreed ("only if required").
+
+LIMITS / UNVERIFIED
+ - A re-scan re-reads the stored corpus: new leads appear only if the external collector (and its embedding step) added matching posts. With the collector flag off that may be nothing.
+ - Each scan is a full-window pass in the web process (about 1 per worker at a time). RESCAN_MAX_ACTIVE is a soft cap: simultaneous claims can overshoot it by one each.
+ - A worker that dies mid-scan: the lease lapses after 180 s and the report is retried; that crash is not counted as a failure.
+ - The 24 h collector marker relies on Mongo's TTL monitor (about 60 s granularity); mongomock (used by the tests) does not run TTL.
+ - Real Mongo, OpenAI and collector behaviour were not exercised; nothing was committed, pushed or deployed; no environment variable was changed.
+
+TESTS
+ - tests/test_guest_rescan.py: 30 new tests (27 logic + 3 page). 11 deliberate mutations (no lease guard, 4 failures, 1-minute gap, ties replace, no cap, ignoring expires_at, flag default on,
+   copy ignoring the flag, a model call in rescan, no domain dedupe, deleting leads on failure) were each caught by a test.
+ - Full suite, final tree, vs. an identical run of untouched main: main = 52 failed, 6932 passed, 3 errors; this change = 52 failed, 6962 passed, 3 errors.
+   NEW failures: none. Fixed by this change: none. The 52 failures + 3 errors are the SAME pre-existing set as main (e.g. test_keepalive.py), not touched here.
+ - Not run: real Mongo, OpenAI, the external collector, a real browser against the new page copy.
