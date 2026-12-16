@@ -1,0 +1,50 @@
+CHANGELOG_EMBFAIL - guest report: embedding failure must not read as "no leads"; failed-source reports are never cached
+Base: origin/main 4463da54 (HEAD verified). Not committed, pushed or deployed.
+(Notes use distinct names so they cannot overwrite the repo's CHANGELOG.txt / DELETE_FILES.txt.)
+
+CHANGED FILES (5) + NEW TESTS (2)
+ M guest_report.py       find_cached ignores reports with any failed source
+ M lead_connectors.py    EMBEDDING_UNAVAILABLE, StoredSearchUnavailable, embedding_unusable(); connector returns FAILED source
+ M lead_routes.py        _default_connectors._reddit passes scan_state and raises when embedding unusable
+ M report_job.py         source_reason mapping, embedding_failed(), run() fails report, rescan() treats as failure
+ M report_routes.py      FAILURE_MESSAGES["embedding_unavailable"]
+ A tests/test_embedding_failure_core.py   (10 tests)
+ A tests/test_guest_embedding_failure.py  (14 tests)
+logics.py and all other protected files: byte-identical to base (cmp).
+
+ORIGINAL PATH
+ generate_query_embeddings_batch -> None (no client / API error / timeout) -> logics core early-exits
+ (_register_scan_status(chat_id=None) is a no-op) and returns [] without setting scan_state["sims"] ->
+ connector returned status ok/empty -> coverage "searched/complete" -> "No qualified leads were found".
+CORRECTED PATH
+ _reddit passes scan_state={}; empty result AND "sims" absent AND complete is not False => embedding unusable ->
+ StoredSearchUnavailable -> connector returns {"status":"failed","reason":"embedding_unavailable"} ->
+ source row state failed, reason embedding_unavailable -> if no qualified leads from any source the report
+ is FAILED (error embedding_unavailable, page state failed, "not a result of zero leads", retry link).
+ A scored search with zero matches still reads as a genuine empty search (report done, "few").
+
+24H CACHE (implicit: GuestReportStore.find_cached on the reports collection; no separate cache)
+ Q1 successful zero-lead reports cached?   Before: yes. After: yes (unchanged).
+ Q2 failed-source reports cached?          Before: status "failed" reports no; "done" reports containing failed sources YES.
+                                           After: never (find_cached filters counts.sources state "failed"; also covers legacy rows).
+ Q3 what is stored?                        Report status AND counts.sources[].state (clone() deep-copies counts). No separate source-status store.
+ Q4 failed served as success?              Before: yes, a done report with a failed source could be served for 24h. After: no.
+ Cache duration (GUEST_REPORT_CACHE_HOURS) unchanged. Rows without counts.sources stay cacheable.
+
+TESTS
+ New: 24 passed. Full suite, base vs change (separate copies, same flags): base 52 failed/6950 passed/3 errors;
+ change 52 failed/6974 passed/3 errors. Failure sets identical: NEW = none, GONE = none (the 52+3 are pre-existing).
+ tests/test_staging_seed.py run alone on both: 34 passed each.
+MUTATIONS (14, all caught): connector returns empty; reason constant changed; predicate always False; predicate true on any empty;
+ predicate ignores records; _reddit never raises; scan_state not passed; source_reason unmapped; report not failed;
+ partial report discarded; rescan reads clean; cache filter removed; cache filter only for zero-retrieved; page message removed.
+
+LIMITS / DISCLOSURES
+ - Only state "failed" blocks caching; "partial"/"unavailable" stay cacheable. Timeout-caused failed sources also block caching.
+ - Embedding failure with qualified leads from another source stays "done" (partial) with the failed row; not cached.
+ - A failed report does not refund per-visitor/global limit slots (existing convention); retry uses a new slot.
+ - Signed-in /leads flow shares _reddit, so it now also shows a failed Reddit source on embedding failure.
+ - Passing scan_state makes the core do watermark bookkeeping in the fetch (as chat incremental path); results unchanged.
+ - rescan() embedding handling (raise -> existing finish_failed retry/3-failure logic) is a small extension beyond the spec.
+ - Tested with mongomock/doubles only; production behaviour not exercised. Collections 2/4, 30-day window, strict bridge,
+   thresholds deliberately untouched, so those earlier findings remain open.
