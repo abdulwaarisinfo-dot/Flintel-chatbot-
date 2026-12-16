@@ -90,7 +90,7 @@ def _tally(leads):
 
 # ── dependencies (injectable) ────────────────────────────────────────────────────────────────────────────────────
 class Deps:
-    def __init__(self, store=None, analyze=None, build_ai=None, scan=None, connectors=None, track=None, now=None, probe=None, google=None, enqueue=None):
+    def __init__(self, store=None, analyze=None, build_ai=None, scan=None, connectors=None, track=None, now=None, probe=None, google=None, enqueue=None, lead_store=None):
         self.store = store
         self.analyze = analyze or business_profile.analyze_website
         self.build_ai = build_ai or ai_profile.build_profile
@@ -101,6 +101,15 @@ class Deps:
         self.probe = probe or default_probe
         self.google = google or default_google
         self.enqueue = enqueue or default_enqueue
+        self._lead_store = lead_store
+
+
+    def owner_leads(self):
+        """The lead_store a claimed report's new leads are copied to (injected in tests; else the app's own store)."""
+        if self._lead_store is not None:
+            return self._lead_store
+        import lead_routes
+        return lead_routes._leads()
 
 
 def default_connectors():
@@ -359,6 +368,11 @@ def run(report_id: str, deps: Deps = None) -> bool:
             d.track("report_finished", report_id, doc.get("guest_key"))
             if built["mode"] == "ai":                          # flag GUEST_REPORT_ENQUEUE_COLLECTOR (default off): one bounded collector request per domain
                 guest_monitor.request_collection(store, doc, built["ai"], d.enqueue, d.now())
+                try:                                           # flag GUEST_REPORT_RESCAN_ENABLED (default off): bounded re-scans, counted from this finish time
+                    fresh = store.get(report_id) or {}
+                    guest_monitor.start(store, fresh, d.now())
+                except Exception as exc:
+                    log.warning("guest report %s monitor not started (%s)", str(report_id)[:8], type(exc).__name__)
         return ok
     except Exception as exc:
         log.warning("guest report %s failed (%s)", str(report_id)[:8], type(exc).__name__)
@@ -406,6 +420,14 @@ def rescan(report_id: str, worker: str, deps: Deps = None) -> str:
         fields = {"leads": merged, "shown_source_ids": frozen, "counts.qualified": len(merged), "counts.high_potential": labels_q.get("High potential", 0),
                   "counts.label_counts_qualified": labels_q, "counts.source_mix": sources_q}
         ok = guest_monitor.finish_ok(store, report_id, worker, mon, fields, added, d.now())
+        if ok:
+            try:                                               # a CLAIMED report: its owner's lead_store gets the leads it does not have yet
+                owner = (store.get(report_id) or {}).get("claimed_by")
+                if owner:
+                    copied = guest_monitor.copy_new_leads(d.owner_leads(), owner, report_id, merged, d.now())
+                    log.info("guest report %s rescan: copied_to_owner=%s", report_id[:8], copied)
+            except Exception as exc:
+                log.warning("guest report %s rescan: copy to owner failed (%s)", report_id[:8], type(exc).__name__)
         log.info("guest report %s rescan: scanned=%s qualified_new=%s replaced=%s total=%s", report_id[:8], len(scan.get("leads") or []), added, replaced, len(merged))
         return "ok" if ok else "lost"
     except Exception as exc:
