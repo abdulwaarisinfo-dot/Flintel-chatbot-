@@ -24,6 +24,7 @@ import ai_profile
 import business_profile
 import config
 import funnel
+import guest_monitor
 import guest_report
 import lead_connectors
 import lead_engine
@@ -89,7 +90,7 @@ def _tally(leads):
 
 # ── dependencies (injectable) ────────────────────────────────────────────────────────────────────────────────────
 class Deps:
-    def __init__(self, store=None, analyze=None, build_ai=None, scan=None, connectors=None, track=None, now=None, probe=None, google=None):
+    def __init__(self, store=None, analyze=None, build_ai=None, scan=None, connectors=None, track=None, now=None, probe=None, google=None, enqueue=None):
         self.store = store
         self.analyze = analyze or business_profile.analyze_website
         self.build_ai = build_ai or ai_profile.build_profile
@@ -99,6 +100,7 @@ class Deps:
         self.now = now or (lambda: datetime.now(timezone.utc))
         self.probe = probe or default_probe
         self.google = google or default_google
+        self.enqueue = enqueue or default_enqueue
 
 
 def default_connectors():
@@ -132,6 +134,12 @@ def default_google(keywords, tag):
     if not getattr(google, "RAPIDAPI_KEY", None):
         return None
     return google.search_google_for_reddit_posts(list(keywords), database.google_posts_collection, search_keyword_for_storage=tag)
+
+
+def default_enqueue(topic_key, keywords, platform):
+    """logics.enqueue_search_job exactly as the chat flow calls it (an upsert by topic_key: the same topic resets ONE job, it never adds a second)."""
+    import logics
+    return logics.enqueue_search_job(topic_key, keywords, platform)
 
 
 def start_google(d, keywords, source_keys) -> dict:
@@ -239,6 +247,14 @@ def build_scan_profile(ai: dict) -> dict:
     return {"user": {}, "ai": fills, "derived": business_profile.derive_terms(eff), "website": {}, "version": 1}
 
 
+def scan_profile_with_phrases(ai: dict) -> dict:
+    """build_scan_profile plus the AI buyer-intent phrases (kept off build_scan_profile so a claimed account's stored profile never carries them)."""
+    profile = build_scan_profile(ai)
+    if ai.get("buyer_phrases"):
+        profile["ai"]["buyer_phrases"] = list(ai["buyer_phrases"])
+    return profile
+
+
 # ── the job ──────────────────────────────────────────────────────────────────────────────────────────────────────
 def _heartbeat(store, report_id, worker, lost: threading.Event):
     stop = threading.Event()
@@ -304,9 +320,7 @@ def run(report_id: str, deps: Deps = None) -> bool:
                 c.max_queries = cap
             except Exception:
                 pass
-        profile = build_scan_profile(built["ai"])
-        if built["ai"].get("buyer_phrases"):                # kept off build_scan_profile so a claimed account's stored profile never carries them
-            profile["ai"]["buyer_phrases"] = list(built["ai"]["buyer_phrases"])
+        profile = scan_profile_with_phrases(built["ai"])
         google_info = start_google(d, built["ai"].get("search_keywords"), keys)
         scan = d.scan(profile, connectors, since_days=SCAN_DAYS, source_deadline=SOURCE_DEADLINE)
         store.set_stage(report_id, worker, "searching", "done", d.now())
@@ -343,6 +357,8 @@ def run(report_id: str, deps: Deps = None) -> bool:
             "ai_mode": built["mode"], "leads": passed, "counts": counts, "usage": usage, "error": None}, d.now())
         if ok:
             d.track("report_finished", report_id, doc.get("guest_key"))
+            if built["mode"] == "ai":                          # flag GUEST_REPORT_ENQUEUE_COLLECTOR (default off): one bounded collector request per domain
+                guest_monitor.request_collection(store, doc, built["ai"], d.enqueue, d.now())
         return ok
     except Exception as exc:
         log.warning("guest report %s failed (%s)", str(report_id)[:8], type(exc).__name__)
@@ -355,6 +371,48 @@ def run(report_id: str, deps: Deps = None) -> bool:
     finally:
         if stop_heartbeat:
             stop_heartbeat()
+
+
+def rescan(report_id: str, worker: str, deps: Deps = None) -> str:
+    """One bounded re-scan of a CLAIMED report that guest_monitor.claim_due leased to `worker`. The profile is rebuilt from the stored `ai` profile:
+    NO model call, no Google, no collector request. It runs the same connectors, scan, quality guard and tally as run(), then merges by source_id
+    (guest_monitor.merge_leads: never deletes a lead, the 50 cap kept). Returns "ok", "failed" or "lost" (the lease was no longer ours). Never raises."""
+    d = deps or Deps(store=guest_report.default_store())
+    store = d.store
+    mon = {}
+    try:
+        doc = store.get(report_id)
+        mon = (doc or {}).get("monitor") or {}
+        if not doc or mon.get("lease_owner") != worker:
+            return "lost"
+        ai = (doc.get("ai") or {}).get("profile")
+        if not isinstance(ai, dict) or not ai.get("sells"):
+            raise ValueError("no stored profile")
+        keys, connectors = d.connectors()
+        if not connectors:
+            raise ValueError("no sources")
+        cap = max_queries()
+        for c in connectors:
+            try:
+                c.max_queries = cap
+            except Exception:
+                pass
+        scan = d.scan(scan_profile_with_phrases(ai), connectors, since_days=SCAN_DAYS, source_deadline=SOURCE_DEADLINE)
+        passed = [l for l in (scan.get("leads") or []) if qualified(l)]
+        merged, added, replaced = guest_monitor.merge_leads(doc.get("leads"), passed, MAX_STORED_LEADS)
+        labels_q, sources_q = _tally(merged)
+        fields = {"leads": merged, "counts.qualified": len(merged), "counts.high_potential": labels_q.get("High potential", 0),
+                  "counts.label_counts_qualified": labels_q, "counts.source_mix": sources_q}
+        ok = guest_monitor.finish_ok(store, report_id, worker, mon, fields, added, d.now())
+        log.info("guest report %s rescan: scanned=%s qualified_new=%s replaced=%s total=%s", report_id[:8], len(scan.get("leads") or []), added, replaced, len(merged))
+        return "ok" if ok else "lost"
+    except Exception as exc:
+        log.warning("guest report %s rescan failed (%s)", str(report_id)[:8], type(exc).__name__)
+        try:
+            guest_monitor.finish_failed(store, report_id, worker, mon, d.now())
+        except Exception:
+            pass
+        return "failed"
 
 
 def _fail(d, doc, worker, reason) -> bool:
