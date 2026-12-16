@@ -207,7 +207,7 @@ def test_view_model_is_a_whitelist(env):
     _, store, _ = env
     rid = make(store, [lead(i) for i in range(5)])
     v = report_page.build_view(store.get(rid))
-    assert set(v) <= {"report_id", "state", "domain", "total", "leads", "locked", "understanding", "sources", "description"}
+    assert set(v) <= {"report_id", "state", "domain", "total", "leads", "locked", "understanding", "sources", "description", "monitoring"}
     assert all(set(l) == {"quote", "label", "source", "age", "url"} for l in v["leads"]) and len(v["leads"]) == 3 and v["locked"] == 2
 
 
