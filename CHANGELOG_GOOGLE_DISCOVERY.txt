@@ -1,0 +1,28 @@
+CHANGELOG_GOOGLE_DISCOVERY.txt - /get-leads -> existing Google RapidAPI flow
+
+(Named CHANGELOG_GOOGLE_DISCOVERY.txt, not CHANGELOG.txt, so it cannot overwrite the repo's own CHANGELOG.txt.)
+Apply on top of: earlier ZIPs -> flintel-discovery-upgrade -> flintel-llm-errors -> flintel-model-fix.
+
+WHAT IT DOES (only when GUEST_REPORT_GOOGLE_DISCOVERY=true; default false)
+ 1. The guest report's single ai_profile model call also returns search_keywords (20 requested; validated, de-duplicated, grounded, capped at 20,
+    NEVER padded - fewer valid means fewer are sent). No second model call. Output budget +450 tokens only when the flag is on.
+ 2. report_job passes them to the EXISTING google.search_google_for_reddit_posts(keywords, database.google_posts_collection,
+    search_keyword_for_storage="get-leads") (recent_day left at google.py's own default, False) on a daemon thread (max 2 at once, else state "busy"). google.py is NOT modified.
+    20 keywords = 10 RapidAPI calls (GOOGLE_QUERY_KEYWORDS_PER_BATCH=2). Storage, schema, dedup, upsert and reddit_fetched:false are google.py's own.
+ 3. counts.google_discovery = {"state": started|busy|no_keywords|no_reddit_source, "keywords": n} on the report doc (not shown to visitors).
+ Repeats: a finished report for the same domain is served from cache and an in-flight one is reused, so Google is not called again; any re-run is
+ idempotent (upsert by post_url, $setOnInsert, $addToSet) and never resets a stub already fetched.
+
+NOT CHANGED: google.py, index.py, scheduler.py, the normal prompt flow, connectors, scoring, ranking, labels, workers, UI, routes, DB schema/indexes.
+
+FILES: ai_profile.py, report_job.py, .env.example, FLINTEL_ENV_REFERENCE.md (modified, full files in the ZIP); tests/test_guest_google_discovery.py (new).
+
+LIMITS - read before enabling
+ - This does NOT change the current report's leads. Stubs hold only URL, rank and subreddit (no text, no date). The guest scan reads flintel_signals,
+   not flintel_google_posts. Any effect appears only after the external "Background Service #2" fetches the stubs and the posts reach flintel_signals.
+   That service is not in this repo and is unverified here.
+ - Cost: ~10 paid RapidAPI calls per non-cached report from an unauthenticated page, hence default off. Needs RAPIDAPI_KEY on the web service.
+ - "Exactly 20": 20 are requested; if the model returns fewer valid ones, fewer are used (no padding). Real RapidAPI/OpenAI behaviour not tested here.
+ - Skipped silently (state recorded) when the reddit source is off; with no RAPIDAPI_KEY default_google returns None and logs "no_key".
+
+EXACT DIFFS vs the previous ZIP state: see DIFF_GOOGLE_DISCOVERY.patch
