@@ -1,0 +1,25 @@
+CHANGELOG_VIEW_POST.txt - "View Post" button on the 3 free leads of the guest report (/report/{id})
+(Named CHANGELOG_VIEW_POST.txt / DELETE_FILES_VIEW_POST.txt so they cannot overwrite the repo's own CHANGELOG.txt / DELETE_FILES.txt.)
+Apply on top of the earlier ZIPs (this was built on the discovery / llm-errors / model-fix / google-discovery state; it touches none of their code).
+
+DATA PATH: stored lead["url"] (set by lead_engine, required by report_job.qualified) -> report_page.free_leads -> report_page.build_view -> templates/report.html.
+No field, collection or schema change; the stored url is used unchanged, never built or edited.
+
+CHANGES
+ - report_page.py: new safe_url(); free_leads() adds "url" for the first FREE_LEADS leads only, and only if the stored value is a plain absolute
+   http(s) link (host present, no whitespace/control characters, <= 2000 chars). Anything else -> "" (no button). Locked leads are never in the view.
+ - templates/report.html: for a free lead with a url: <a class="btn" href="{{ l.url }}" target="_blank" rel="noopener noreferrer">View Post</a> (Jinja autoescape).
+   The page already sends <meta name="referrer" content="no-referrer">. The "links are locked" note now only appears when leads ARE locked and says
+   "The links to the other leads are locked" (the old wording would have been false); the existing "N more leads are locked too ... Create a free account to open them" text is unchanged.
+ - tests/test_report_page.py: the URL-leak test now allows exactly the 3 free leads' stored urls in the HTML and nothing else, and still requires locked leads'
+   urls, authors, drafts, reasons, titles, bodies and source ids to be absent from HTML and JSON, and the JSON status to carry no url at all. New tests:
+   button for each free lead with the exact url and safe attributes; no button for invalid/unsafe urls (javascript:, ftp:, //, relative, whitespace, too long, non-string, empty); escaping.
+   View-model whitelist test now expects the extra "url" key.
+ - tests/test_guest_report_activation.py: the end-to-end test asserted "reddit.com/r/" nowhere on the page; it now asserts the page links are exactly the 3 free leads' stored urls and the JSON has none.
+
+NOTE - a third existing test also asserted no source link on the guest page and is updated the same way: tests/test_guest_email_flow_browser.py (3 View Post buttons; locked leads still absent).
+
+NOT CHANGED: tracking/funnel events (the link is a plain anchor with no handler), lead collection/storage/matching/scoring/ranking/qualification, Google/Reddit fetching,
+report_job and the pipeline, status JSON, routes, other pages, dependencies. Locked leads stay hidden server-side.
+
+PRIVACY NOTE: anyone with the unguessable report link can now open the 3 free posts without signing up (that is the approved change). The locked leads still require an account.
