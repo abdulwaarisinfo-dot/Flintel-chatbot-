@@ -89,7 +89,7 @@ def _tally(leads):
 
 # ── dependencies (injectable) ────────────────────────────────────────────────────────────────────────────────────
 class Deps:
-    def __init__(self, store=None, analyze=None, build_ai=None, scan=None, connectors=None, track=None, now=None, probe=None):
+    def __init__(self, store=None, analyze=None, build_ai=None, scan=None, connectors=None, track=None, now=None, probe=None, google=None):
         self.store = store
         self.analyze = analyze or business_profile.analyze_website
         self.build_ai = build_ai or ai_profile.build_profile
@@ -98,6 +98,7 @@ class Deps:
         self.track = track or funnel.track
         self.now = now or (lambda: datetime.now(timezone.utc))
         self.probe = probe or default_probe
+        self.google = google or default_google
 
 
 def default_connectors():
@@ -105,6 +106,66 @@ def default_connectors():
     import lead_routes
     keys = [s["key"] for s in lead_connectors.available_sources()]
     return keys, lead_routes._default_connectors(keys)
+
+
+# ── Google discovery (optional): the report's AI search keywords go to the EXISTING Google RapidAPI flow ────────────────────
+GOOGLE_TAG = "get-leads"                         # search_keyword_for_storage: marks the stub rows as coming from /get-leads
+_GOOGLE_SLOTS = None
+
+
+def google_enabled() -> bool:
+    return ai_profile.keywords_enabled()
+
+
+def _google_slots():
+    global _GOOGLE_SLOTS
+    if _GOOGLE_SLOTS is None:
+        _GOOGLE_SLOTS = threading.BoundedSemaphore(2)
+    return _GOOGLE_SLOTS
+
+
+def default_google(keywords, tag):
+    """google.search_google_for_reddit_posts with the production stubs collection, exactly as the chat flow and the scheduler call it. It never
+    raises (google.py returns [] on any failure). Returns the stub rows it wrote or found, or None when the RapidAPI key is not set."""
+    import database
+    import google
+    if not getattr(google, "RAPIDAPI_KEY", None):
+        return None
+    return google.search_google_for_reddit_posts(list(keywords), database.google_posts_collection, search_keyword_for_storage=tag)
+
+
+def start_google(d, keywords, source_keys) -> dict:
+    """Start the Google search on a daemon thread (about 10 sequential RapidAPI calls must not hold up the report) and return at once with
+    {"state", "keywords"}. state: off | no_keywords | no_reddit_source | busy | started. Never raises."""
+    n = len(keywords or [])
+    try:
+        if not google_enabled():
+            return {"state": "off", "keywords": 0}
+        if not n:
+            return {"state": "no_keywords", "keywords": 0}
+        if "reddit" not in (source_keys or []):
+            return {"state": "no_reddit_source", "keywords": n}
+        slots = _google_slots()
+        if not slots.acquire(blocking=False):
+            return {"state": "busy", "keywords": n}
+        kws = list(keywords)
+
+        def _run():
+            try:
+                rows = d.google(kws, GOOGLE_TAG)
+                log.info("guest report google discovery: keywords=%s stubs=%s", len(kws), "no_key" if rows is None else len(rows or []))
+            except Exception as exc:
+                log.warning("guest report google discovery failed (%s)", type(exc).__name__)
+            finally:
+                slots.release()
+        try:
+            threading.Thread(target=_run, name="guest-google", daemon=True).start()
+        except Exception:
+            slots.release()
+            return {"state": "busy", "keywords": n}
+        return {"state": "started", "keywords": n}
+    except Exception:
+        return {"state": "off", "keywords": 0}
 
 
 # ── why a source returned nothing (recorded on the report; changes no behaviour) ────────────────────────────────────────
@@ -246,6 +307,7 @@ def run(report_id: str, deps: Deps = None) -> bool:
         profile = build_scan_profile(built["ai"])
         if built["ai"].get("buyer_phrases"):                # kept off build_scan_profile so a claimed account's stored profile never carries them
             profile["ai"]["buyer_phrases"] = list(built["ai"]["buyer_phrases"])
+        google_info = start_google(d, built["ai"].get("search_keywords"), keys)
         scan = d.scan(profile, connectors, since_days=SCAN_DAYS, source_deadline=SOURCE_DEADLINE)
         store.set_stage(report_id, worker, "searching", "done", d.now())
         if lost.is_set():
@@ -260,6 +322,8 @@ def run(report_id: str, deps: Deps = None) -> bool:
                   "retrieved": (scan.get("counts") or {}).get("retrieved", 0), "label_counts_all": labels_all, "label_counts_qualified": labels_q,
                   "source_mix": sources_q, "coverage_status": (scan.get("coverage") or {}).get("status"),
                   "sources": []}
+        if google_info["state"] != "off":
+            counts["google_discovery"] = google_info
         for c in (scan.get("coverage") or {}).get("sources", []):
             if isinstance(c, dict) and {"key", "label", "state"} <= set(c):
                 row = {"key": c["key"], "label": c["label"], "state": c["state"], "retrieved": c.get("retrieved", 0)}
