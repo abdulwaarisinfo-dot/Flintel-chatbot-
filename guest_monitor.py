@@ -6,6 +6,7 @@ Everything is OFF by default:
   GUEST_REPORT_ENQUEUE_COLLECTOR   [false]  when a report finishes with an AI profile, ask the external collector for posts about the domain
                                             (logics.enqueue_search_job, topic_key "guest:<domain>", platform reddit): once per domain per 24 h,
                                             at most GUEST_REPORT_COLLECTOR_DAILY_CAP [20] per day over all domains
+  GUEST_REPORT_COLLECTOR_KEYWORDS_ORDER [terms_first]  terms_first | phrases_first: which stored list comes first in the (capped) keyword list
   GUEST_REPORT_RESCAN_ENABLED      [false]  the second loop in scheduler.py re-scans claimed reports on a bounded schedule
   GUEST_REPORT_RESCAN_MINUTES      ["15,60,360,1440"]  minutes AFTER THE CLAIM at which a report is re-scanned; consecutive values are at least
                                             10 minutes apart (a value that is not is dropped), nothing is scheduled at or after expires_at
@@ -14,6 +15,7 @@ Everything is OFF by default:
 State: a `monitor` sub-document on the report row (the row's `status` is never touched, so visitors never see a progress page):
   {"enabled", "schedule": [minutes], "step", "next_scan_at", "last_scan_at", "scans", "failures", "last_status", "new_last", "stopped",
    "lease_owner", "lease_until"}
+The report row also gets `shown_source_ids` (set by a re-scan): the free leads the page has shown, which a merge never displaces.
 One conditional find_one_and_update (claim_due) takes a due report and its lease; a second worker cannot take it. A report stops after 3
 consecutive failed scans, when its schedule is used up, or at expires_at. A scan never deletes a lead.
 """
@@ -74,8 +76,14 @@ def schedule_minutes() -> list:
 
 
 # ── collector demand ─────────────────────────────────────────────────────────────────────────────────────────────
+def keywords_order() -> str:
+    """GUEST_REPORT_COLLECTOR_KEYWORDS_ORDER: "terms_first" (default) or "phrases_first"; anything else is the default."""
+    v = os.getenv("GUEST_REPORT_COLLECTOR_KEYWORDS_ORDER", "").strip().lower()
+    return v if v in ("terms_first", "phrases_first") else "terms_first"
+
+
 def collector_keywords(ai: dict) -> list:
-    """The stored buyer-intent phrases, then the stored product terms: strings only, de-duplicated case-insensitively, at most COLLECTOR_KEYWORDS
+    """The stored product terms and buyer-intent phrases (terms first unless GUEST_REPORT_COLLECTOR_KEYWORDS_ORDER=phrases_first): strings only, de-duplicated case-insensitively, at most COLLECTOR_KEYWORDS
     (and never more than the chat flow's own MAX_KEYWORDS)."""
     try:
         import config
@@ -83,7 +91,8 @@ def collector_keywords(ai: dict) -> list:
     except Exception:
         limit = COLLECTOR_KEYWORDS
     out, seen = [], set()
-    for v in list((ai or {}).get("buyer_phrases") or []) + list((ai or {}).get("product_terms") or []):
+    phrases, terms = list((ai or {}).get("buyer_phrases") or []), list((ai or {}).get("product_terms") or [])
+    for v in (phrases + terms if keywords_order() == "phrases_first" else terms + phrases):
         if isinstance(v, str):
             s = " ".join(v.split())[:120]
             if s and s.lower() not in seen:
@@ -124,6 +133,14 @@ def request_collection(store, doc: dict, ai: dict, enqueue, now=None) -> dict:
             enqueue(topic_key, kws, COLLECTOR_PLATFORM)
         except Exception as exc:
             log.warning("guest report collector job failed (%s)", type(exc).__name__)
+            try:                                        # nothing was queued: free the domain and the daily slot so a retry is possible
+                store.counters.delete_one(marker)
+            except Exception:
+                log.warning("guest report collector marker not removed (%s)", type(exc).__name__)
+            try:
+                store._give_back("collector", "collector", now)
+            except Exception:
+                pass
             return _record(store, doc, {"state": "failed", "topic_key": topic_key}, now)
         return _record(store, doc, {"state": "queued", "topic_key": topic_key, "keywords": len(kws)}, now)
     except Exception as exc:
@@ -224,10 +241,31 @@ def _strength(l: dict):
     return (-_RANK.get(l.get("label"), 9), score if isinstance(score, (int, float)) else -1, str(l.get("published_at") or ""))
 
 
-def merge_leads(old: list, new: list, cap: int = MAX_LEADS):
+def free_order(leads: list, frozen, n: int) -> list:
+    """The leads the page shows for free, at most `n`: first the FROZEN ones (the stored `shown_source_ids`, in the order they were shown), then the
+    rest ordered by label (High potential, Relevant), scan order kept inside a label. With nothing frozen this is the original rule."""
+    leads = [l for l in (leads or []) if isinstance(l, dict)]
+    by_id = {l.get("source_id"): l for l in leads if l.get("source_id")}
+    out, used = [], set()
+    for sid in (frozen if isinstance(frozen, (list, tuple)) else []):
+        if len(out) < n and sid in by_id and sid not in used:
+            used.add(sid)
+            out.append(by_id[sid])
+    rest = sorted((l for l in leads if l.get("source_id") not in used or not l.get("source_id")), key=lambda l: _RANK.get(l.get("label"), 9))
+    return (out + rest)[:n]
+
+
+def shown_ids(leads: list, frozen, n: int) -> list:
+    """The source_ids of what the page shows right now (the set a merge must not displace)."""
+    return [l["source_id"] for l in free_order(leads, frozen, n) if l.get("source_id")]
+
+
+def merge_leads(old: list, new: list, cap: int = MAX_LEADS, frozen=None):
     """(merged, added, replaced). Matched by source_id; an existing lead is replaced in place only by a STRONGER record (a higher label, then a
-    higher score, then a later date; a tie keeps the old one). New leads are appended in order until `cap` is reached: no existing lead is ever
-    removed or evicted, and a new lead that does not fit is simply not added."""
+    higher score, then a later date; a tie keeps the old one). A `frozen` (already shown) lead may be upgraded this way but keeps its stored quote
+    and url. New leads are appended in order until `cap` is reached: no existing lead is ever removed or evicted, and a new lead that does not
+    fit is simply not added."""
+    frozen = set(frozen or [])
     merged = [l for l in (old or []) if isinstance(l, dict)]
     index = {l.get("source_id"): i for i, l in enumerate(merged) if l.get("source_id")}
     added = replaced = 0
@@ -237,6 +275,13 @@ def merge_leads(old: list, new: list, cap: int = MAX_LEADS):
         i = index.get(l["source_id"])
         if i is not None:
             if _strength(l) > _strength(merged[i]):
+                if l["source_id"] in frozen:
+                    keep = merged[i]
+                    l = dict(l, evidence=dict(l.get("evidence") or {}, quote=(keep.get("evidence") or {}).get("quote")))
+                    if "url" in keep:
+                        l["url"] = keep["url"]
+                    else:
+                        l.pop("url", None)
                 merged[i] = l
                 replaced += 1
         elif len(merged) < cap:
