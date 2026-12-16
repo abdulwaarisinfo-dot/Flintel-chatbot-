@@ -8,7 +8,7 @@ Everything is OFF by default:
                                             at most GUEST_REPORT_COLLECTOR_DAILY_CAP [20] per day over all domains
   GUEST_REPORT_COLLECTOR_KEYWORDS_ORDER [terms_first]  terms_first | phrases_first: which stored list comes first in the (capped) keyword list
   GUEST_REPORT_RESCAN_ENABLED      [false]  the second loop in scheduler.py re-scans claimed reports on a bounded schedule
-  GUEST_REPORT_RESCAN_MINUTES      ["15,60,360,1440"]  minutes AFTER THE CLAIM at which a report is re-scanned; consecutive values are at least
+  GUEST_REPORT_RESCAN_MINUTES      ["15,60,360,1440"]  minutes AFTER THE REPORT FINISHES at which a report is re-scanned; consecutive values are at least
                                             10 minutes apart (a value that is not is dropped), nothing is scheduled at or after expires_at
   GUEST_REPORT_RESCAN_MAX_ACTIVE   [100]    most reports being monitored at once (a soft cap: two simultaneous claims can overshoot it by one each)
 
@@ -18,6 +18,8 @@ State: a `monitor` sub-document on the report row (the row's `status` is never t
 The report row also gets `shown_source_ids` (set by a re-scan): the free leads the page has shown, which a merge never displaces.
 One conditional find_one_and_update (claim_due) takes a due report and its lease; a second worker cannot take it. A report stops after 3
 consecutive failed scans, when its schedule is used up, or at expires_at. A scan never deletes a lead.
+Monitoring starts when a report FINISHES with an AI profile (report_job.run; offsets count from the finish time). guest_claim.claim also calls start(),
+which is a no-op for a report that already has a monitor. After a re-scan of a CLAIMED report, new leads are also copied to the owner's lead_store.
 """
 import hashlib
 import logging
@@ -167,7 +169,7 @@ def _next_time(t0, minutes, step, expires_at):
 
 
 def start(store, doc: dict, now=None) -> bool:
-    """Begin monitoring a report (called when an account claims it). One conditional update: a report that already has a monitor is left
+    """Begin monitoring a report (called when the report finishes; also from the claim, where it is a no-op if a monitor exists). One conditional update: a report that already has a monitor is left
     alone, and nothing starts when the feature is off, the report is not finished or unexpired, or MAX_ACTIVE reports are already monitored."""
     now = _utc(now)
     try:
@@ -289,6 +291,30 @@ def merge_leads(old: list, new: list, cap: int = MAX_LEADS, frozen=None):
             merged.append(l)
             added += 1
     return merged, added, replaced
+
+
+# ── copy to the owner ───────────────────────────────────────────────────────────────────────────────────────────
+def copy_new_leads(lead_store, owner: str, report_id: str, leads: list, now=None) -> int:
+    """Copy the report leads the CLAIMING account does not have yet into its lead_store, through the existing LeadStore.save_scan (whose
+    _upsert_lead is keyed on owner_key + source_id). Only source_ids ABSENT from the owner's store are passed on, so an existing row (its status,
+    notes, first_seen_*, last_seen_*) is never touched. It is a catch-up, not a diff: a lead whose earlier copy failed is copied next time.
+    No new leads -> no scan record is written. Returns how many were copied; raises on a store error (the caller logs it)."""
+    now = _utc(now)
+    mine = [l for l in (leads or []) if isinstance(l, dict) and l.get("source_id")]
+    if not mine or not owner:
+        return 0
+    have = {r.get("source_id") for r in lead_store.leads.find({"owner_key": owner, "source_id": {"$in": [l["source_id"] for l in mine]}}, {"source_id": 1})}
+    fresh, seen = [], set()
+    for l in mine:
+        if l["source_id"] not in have and l["source_id"] not in seen:
+            seen.add(l["source_id"])
+            fresh.append(dict(l, from_guest_report=report_id))
+    if not fresh:
+        return 0
+    lead_store.save_scan(owner, {"created_at": now.isoformat(), "since_days": 30, "leads": fresh,
+                                 "counts": {"qualified": len(fresh), "from_guest_report": True, "from_rescan": True}, "coverage": None,
+                                 "statement": "Found by a re-check of your guest report.", "timings": None, "concepts": None, "excluded": None})
+    return len(fresh)
 
 
 # ── what the page may say ────────────────────────────────────────────────────────────────────────────────────────
