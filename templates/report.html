@@ -138,9 +138,10 @@
   <section class="block" aria-labelledby="h-leads"><h2 id="h-leads">{{ v.leads | length }} free lead{{ '' if v.leads|length == 1 else 's' }}</h2>
     {% for l in v.leads %}
     <article class="lead" aria-label="Lead {{ loop.index }}"><blockquote>“{{ l.quote }}”</blockquote>
-      <div class="meta"><span class="pill{% if l.label == 'High potential' %} hi{% endif %}">{{ l.label }}</span><span class="pill">{{ l.source }}</span><span class="pill">{{ l.age }}</span></div></article>
+      <div class="meta"><span class="pill{% if l.label == 'High potential' %} hi{% endif %}">{{ l.label }}</span><span class="pill">{{ l.source }}</span><span class="pill">{{ l.age }}</span></div>{% if l.url %}
+      <p><a class="btn" href="{{ l.url }}" target="_blank" rel="noopener noreferrer">View Post</a></p>{% endif %}</article>
     {% endfor %}
-    <div class="locked" id="locked-note"><p><strong>The links to these posts are locked.</strong>{% if v.locked %} {{ v.locked }} more lead{{ '' if v.locked == 1 else 's' }} {{ 'is' if v.locked == 1 else 'are' }} locked too.{% endif %} Create a free account to open {{ 'it' if v.total == 1 else 'them' }}.</p></div>
+    {% if v.locked %}<div class="locked" id="locked-note"><p><strong>The links to the other leads are locked.</strong> {{ v.locked }} more lead{{ '' if v.locked == 1 else 's' }} {{ 'is' if v.locked == 1 else 'are' }} locked too. Create a free account to open {{ 'it' if v.locked == 1 else 'them' }}.</p></div>{% endif %}
   </section>
   {% endif %}
 
