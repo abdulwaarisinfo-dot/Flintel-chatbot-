@@ -1,0 +1,42 @@
+CHANGELOG_RESCAN3.txt - rescan v3: (a) monitor starts at report finish, (b) a rescan of a claimed report copies new leads to the owner
+(named *_RESCAN3 so they cannot overwrite CHANGELOG.txt / DELETE_FILES.txt or the v1/v2 notes)
+
+BASE: current origin/main, commit ee4ff95c00a5aa4e7b824505d96d19862ffa0432 (fetched just before starting; ee4ff95c is the commit you named). Built in a new empty directory.
+Files here are the final versions on that commit; DIFF_RESCAN3.patch has the exact diffs. No conflicts. Everything is still off by default (GUEST_REPORT_RESCAN_ENABLED,
+GUEST_REPORT_ENQUEUE_COLLECTOR). No env var changed. Nothing committed, pushed or deployed.
+
+(a) report_job.run -> guest_monitor.start when a report finishes with an AI profile
+ - After store.finish succeeds and the mode is "ai" (right after the collector request), run() re-reads the report (it must be status "done") and calls guest_monitor.start(store, report, finish_time).
+   The schedule is counted from that finish time (15/60/360/1440 minutes after it, nothing at or after expires_at). Url and description reports both qualify; basic-understanding and failed reports do not.
+ - start() still refuses when the flag is off, when MAX_ACTIVE reports are already monitored, or when the report already has a monitor. A start failure is logged by type and never fails the report.
+ - guest_claim keeps its call. It is a no-op for a report that already has a monitor (tested: same t0/schedule/next_scan_at after a claim). It still starts one - counted from the CLAIM - for a report
+   that finished without one (e.g. the flag was off at the finish, or the active cap was full).
+ - CONSEQUENCE, please confirm it is what you want: this reverses the earlier "monitoring only for claimed reports". UNCLAIMED guest reports are now re-scanned too (up to 4 scans in 24 h each,
+   at most GUEST_REPORT_RESCAN_MAX_ACTIVE at once, soft cap), and the report page shows "Next check in about N minutes" to guests, not only owners. That is more scan load: each scan is a full-window
+   pass in the web process. Turn GUEST_REPORT_RESCAN_ENABLED off to stop it; rows already scheduled then simply stop being picked up.
+ - .env.example, FLINTEL_ENV_REFERENCE.md and the guest_monitor docstring now say "after the report finishes".
+
+(b) rescan of a CLAIMED report -> owner's lead_store
+ - After a successful rescan (the merged leads are saved), report_job re-reads claimed_by. If set, guest_monitor.copy_new_leads(lead_store, owner, ...) looks up which of the report's source_ids the owner
+   already has (owner_key + source_id), and passes ONLY the missing ones to the existing LeadStore.save_scan -> _upsert_lead (keyed on owner_key + source_id). Existing rows are never passed, so their status,
+   notes, scores and first/last_seen fields are untouched (tested byte-for-byte). New rows get status "new", from_guest_report=<report id>, and one new scan record ("Found by a re-check of your guest report",
+   counts.from_rescan) that lists them. No new leads -> no scan record.
+ - It is a catch-up, not a diff: a lead whose earlier copy failed is copied by the next rescan. A copy failure is logged (exception type only) and does NOT fail the rescan or count as a monitor failure.
+ - Unclaimed reports: nothing is written to any lead_store (tested).
+ - Limits: (1) the lookup and the insert are not one atomic step: a row created by another process in that gap would be updated by _upsert_lead's existing branch - same race the existing claim copy has.
+   (2) If the copy fails on the LAST scheduled scan there is no later one to catch up. (3) Leads the claim itself copied at claim time are untouched. (4) The copy runs on the worker that did the rescan and
+   uses lead_routes._leads() (the app's lead store) unless injected; the real store was exercised only over mongomock.
+
+TESTS (tests/test_guest_rescan.py: 39 -> 52 tests; none removed or weakened)
+ - One v2 test was renamed (test_an_unclaimed_report_is_never_monitored -> test_a_finished_row_that_never_went_through_run_or_claim_has_no_monitor); its assertions are unchanged, the old name no longer matched the behaviour.
+ - New (a): start at finish with t0 = finish time; description reports; flag off / basic / failed -> none; a start failure never fails the report (and logs only the type); a later claim is a no-op;
+   the claim fallback starts from the claim; the active cap at finish.
+ - New (b): only new leads copied and existing rows (with a changed status and notes) identical afterwards; nothing for an unclaimed report; no empty scan record; a failed copy does not fail the rescan, leaks
+   nothing, and the next rescan catches up; owner key is the claiming account; a rescan between claimed_by being set and the claim copy gives one row per source_id.
+ - MUTATIONS, each caught by a test: no start at finish; stale (unfinished) report passed to start; wrong t0; basic-mode monitored; claim call removed; copy not filtered by the owner's existing rows (touches
+   rows); empty scan record written; copy errors propagate; copy never runs; copy for an unclaimed report (via a fallback owner). One mutation first survived (removing the `if owner` check alone) because the
+   empty-owner guard and LeadStore._owner's '@' check also block it; it was re-tested with a bypassing mutation and caught.
+ - FULL SUITE vs pristine origin/main ee4ff95c: main 53 failed / 6970 passed / 3 errors; this change 58 failed / 6978 passed / 3 errors. The 5 extra failures are all in tests/test_staging_seed.py (a machine-wide
+   process lock test); I ran the two suites AT THE SAME TIME on one machine, so they collided on that lock, and main showed one of those failures as well. Re-run on its own, test_staging_seed.py passes 34/34 on both
+   trees. Apart from those 5 there are no new failures and none gone. The other 52 failures + 3 errors are the same pre-existing set on both trees. I did not re-run the whole suite serially.
+ - Not exercised: real Mongo, the real collector, a real browser.
