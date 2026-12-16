@@ -154,17 +154,53 @@ def test_no_cookie_is_needed_and_none_is_required_to_read(env):
 
 
 # ── locked-field leakage ──
-def test_guest_html_and_json_contain_no_source_url_author_hidden_lead_or_draft(env):
+def test_guest_html_and_json_contain_no_locked_source_url_author_hidden_lead_or_draft(env):
+    """Only the stored url of each FREE lead (ids 0-2) may appear, and only in HTML; everything locked stays absent from HTML and JSON."""
     c, store, _ = env
     rid = make(store, [lead(i) for i in range(8)])
     html = get(c, rid).text
     js = c.get(f"/report/{rid}/status").text
+    free_urls = [f"https://www.reddit.com/r/secretsub/comments/{i}/hidden_{i}/" for i in range(3)]
     for body in (html, js):
-        for secret in ("reddit.com/r/", "secretsub", "hidden_", SECRET_AUTHOR, "SECRET DRAFT", "secret reason", "secret why", "hidden title", "hidden body", "zz9top", "source_id", "id7"):
+        for secret in ("hidden_", "SECRET_PLACEHOLDER", SECRET_AUTHOR, "SECRET DRAFT", "secret reason", "secret why", "hidden title", "hidden body", "zz9top", "source_id", "id7"):
+            if secret == "hidden_" and body is html:
+                continue                                           # the free leads' own urls contain it: checked precisely below
             assert secret not in body, secret
     for i in range(3, 8):
+        assert f"hidden_{i}" not in html and f"hidden_{i}" not in js and f"/comments/{i}/" not in html and f"/comments/{i}/" not in js
         assert f"thing number {i}" not in html and f"thing number {i}" not in js
-    assert not re.search(r'href="https?://(?!fonts\.)', html)        # no outbound link at all (only the font stylesheet is external)
+    assert "reddit.com" not in js and "secretsub" not in js          # the JSON never carries a source url, free lead or not
+    hrefs = re.findall(r'href="(https?://[^"]+)"', html)
+    assert [h for h in hrefs if not h.startswith("https://fonts.")] == free_urls     # exactly the three free leads' stored urls, nothing else
+
+
+def test_view_post_button_for_each_free_lead_opens_the_exact_stored_url_safely(env):
+    c, store, _ = env
+    rid = make(store, [lead(i) for i in range(5)])
+    h = get(c, rid).text
+    for i in range(3):
+        u = f"https://www.reddit.com/r/secretsub/comments/{i}/hidden_{i}/"
+        assert f'<a class="btn" href="{u}" target="_blank" rel="noopener noreferrer">View Post</a>' in h
+    assert h.count("View Post") == 3
+
+
+@pytest.mark.parametrize("bad", ["", "javascript:alert(1)", "ftp://x.example/a", "//evil.example/x", "/relative/path", "data:text/html,x", "javascript://x.example/%0Aalert(1)", "https://", " https://x.example/a",
+                                 "https://x.example/a b", "https://x.example/a\nb", None, 5, "https://" + "a" * 2100 + ".example/"])
+def test_no_view_post_button_without_a_valid_http_url(env, bad):
+    c, store, _ = env
+    l0 = lead(0)
+    l0["url"] = bad
+    rid = make(store, [l0])
+    h = get(c, rid).text
+    assert "View Post" not in h and "<article" in h and not re.search(r'href="(?:javascript|ftp|data|//)', h)
+
+
+def test_view_post_url_is_escaped_in_the_attribute(env):
+    c, store, _ = env
+    l0 = lead(0, url='https://x.example/a?q=1&r="><script>alert(1)</script>')
+    rid = make(store, [l0])
+    h = get(c, rid).text
+    assert "<script>alert(1)</script>" not in h and 'href="https://x.example/a?q=1&amp;r=&#34;&gt;&lt;script&gt;alert(1)&lt;/script&gt;"' in h
 
 
 def test_view_model_is_a_whitelist(env):
@@ -172,7 +208,7 @@ def test_view_model_is_a_whitelist(env):
     rid = make(store, [lead(i) for i in range(5)])
     v = report_page.build_view(store.get(rid))
     assert set(v) <= {"report_id", "state", "domain", "total", "leads", "locked", "understanding", "sources", "description"}
-    assert all(set(l) == {"quote", "label", "source", "age"} for l in v["leads"]) and len(v["leads"]) == 3 and v["locked"] == 2
+    assert all(set(l) == {"quote", "label", "source", "age", "url"} for l in v["leads"]) and len(v["leads"]) == 3 and v["locked"] == 2
 
 
 def test_free_lead_count_follows_the_env_setting(env, monkeypatch):
