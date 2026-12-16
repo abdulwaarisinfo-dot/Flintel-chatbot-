@@ -49,6 +49,29 @@ class HackerNewsConnector:
         return {"status": state, "records": records, "detail": detail}
 
 
+EMBEDDING_UNAVAILABLE = "embedding_unavailable"
+EMBEDDING_DETAIL = "The stored conversations could not be searched because the search could not be embedded (embedding_unavailable)."
+
+
+class StoredSearchUnavailable(Exception):
+    """The stored search could not run at all (the reason code is `.reason`). It is a FAILED source, never an answer of "no matches"."""
+
+    def __init__(self, reason=EMBEDDING_UNAVAILABLE):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def embedding_unusable(records, scan_state) -> bool:
+    """True when get_matched_signals() gave back NOTHING because the query embeddings were missing or unusable, as opposed to scoring every
+    stored post and finding no match. It reads the scan_state dict that call filled in (the existing in/out argument): the core writes
+    scan_state["sims"] only at the very end of a scan that reached scoring, so an empty result WITHOUT it never scored anything. (Its own
+    _register_scan_status(..., scored=False) records the same fact, but only when a chat_id is given, which a guest scan has not.)
+    A cancelled scan (scan_state["complete"] is False) is a different condition and is not reported as this one."""
+    if records or not isinstance(scan_state, dict):
+        return False
+    return "sims" not in scan_state and scan_state.get("complete") is not False
+
+
 class StoredRedditConnector:
     key, label, retrieval_path = "reddit", "Reddit", "historical"
 
@@ -63,6 +86,9 @@ class StoredRedditConnector:
             return {"status": "skipped", "records": [], "detail": "No usable search terms."}
         try:
             records = list(self.search(queries, since_days, limit) or [])
+        except StoredSearchUnavailable as exc:
+            return {"status": "failed", "records": [], "reason": exc.reason,
+                    "detail": EMBEDDING_DETAIL if exc.reason == EMBEDDING_UNAVAILABLE else "The stored Reddit conversations could not be read."}
         except Exception:
             return {"status": "failed", "records": [], "detail": "The stored Reddit conversations could not be read."}
         return {"status": "ok" if records else "empty", "records": records,
