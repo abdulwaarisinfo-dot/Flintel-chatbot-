@@ -61,10 +61,10 @@ def understanding(doc: dict) -> dict:
 
 
 def free_leads(doc: dict, now) -> list:
-    leads = [l for l in (doc.get("leads") or []) if isinstance(l, dict)]
-    leads.sort(key=lambda l: LABEL_ORDER.get(l.get("label"), 9))          # stable: scan order is kept inside a label
+    import guest_monitor
     out = []
-    for l in leads[:guest_report.free_leads()]:
+    # the leads already shown first (`shown_source_ids`, set by a re-scan), then the rest by label; with none stored this is the original rule
+    for l in guest_monitor.free_order(doc.get("leads"), doc.get("shown_source_ids"), guest_report.free_leads()):
         out.append({"quote": _t((l.get("evidence") or {}).get("quote"), QUOTE_CAP), "label": _t(l.get("label"), 40),
                     "source": _t(platforms.label(l.get("platform"), "Public post"), 40), "age": age_text(l.get("published_at"), now),
                     "url": safe_url(l.get("url"))})
@@ -79,11 +79,28 @@ def sources() -> list:
         return []
 
 
+OVERDUE_HIDE_MINUTES = 10
+
+
 def monitoring(doc: dict, now) -> dict:
-    """{"next": "16 Dec, 14:30 UTC"} only while a re-scan is genuinely scheduled for this (claimed) report; else {}. Nothing about what a check found."""
+    """{"when": "in about 15 minutes"} only while a re-scan is genuinely scheduled for this (claimed) report; else {}. Relative wording, no clock time.
+    A check that is overdue by up to OVERDUE_HIDE_MINUTES reads "shortly"; one overdue by more is not mentioned at all (the loop may not be running).
+    Nothing about what a check found."""
     import guest_monitor
     nxt = guest_monitor.next_check(doc, now)
-    return {"next": nxt.strftime("%d %b, %H:%M UTC").lstrip("0")} if nxt else {}
+    if not nxt:
+        return {}
+    minutes = (nxt - guest_monitor._aware(now)).total_seconds() / 60
+    if minutes < -OVERDUE_HIDE_MINUTES:
+        return {}
+    if minutes <= 1:
+        when = "shortly"
+    elif minutes < 90:
+        when = f"in about {int(round(minutes))} minutes"
+    else:
+        h = int(round(minutes / 60))
+        when = f"in about {h} hours"
+    return {"when": when}
 
 
 def build_view(doc: dict, now=None) -> dict:
