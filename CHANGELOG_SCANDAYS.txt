@@ -1,0 +1,41 @@
+CHANGELOG_SCANDAYS - GUEST_REPORT_SCAN_DAYS: configurable publication-time window of the guest report scan
+Base: origin/main 81a68d47 (fetched and verified). Not committed, pushed or deployed.
+(Notes use distinct names so they cannot overwrite the repo's CHANGELOG.txt / DELETE_FILES.txt.)
+
+CHANGED FILES: report_job.py, .env.example, FLINTEL_ENV_REFERENCE.md. NEW: tests/test_guest_scan_days.py (24 tests).
+
+WHAT CHANGED (report_job.py only, code-wise)
+ - The constant SCAN_DAYS = 30 is replaced by scan_days(): reads GUEST_REPORT_SCAN_DAYS on every call; integer; clamped 1..90;
+   invalid / empty / non-integer ("abc", "30.5", "1e2") -> 30; unset -> 30. Constants SCAN_DAYS_DEFAULT=30, SCAN_DAYS_MAX=90.
+ - Used at all three places, so first scan, probe and rescan always agree: source_reason probe (was line ~232), run() scan (~342),
+   rescan() scan (~424).
+ - Upper clamp 90 = HISTORICAL_DAYS: qualified() rejects posts older than 90 days anyway.
+
+REFERENCES TO SCAN_DAYS (grep of the whole repo incl. tests/, before editing)
+ report_job.py:35 (definition), :232, :342, :424 (the three uses). CHANGELOG_DISCOVERY.txt:425,452 (quoted diff text only).
+ No other module and NO test imports SCAN_DAYS, so the name was removed rather than kept as an alias.
+ tools/report_diagnose.py:9 docstring says "newer than 30 days" (documentation of its own check; static, untouched).
+
+PAGE / STATEMENT TEXT
+ Searched report_job.py, report_routes.py, guest_report.py, lead_engine.py and the report / get-leads templates for text quoting the window:
+ none quotes "30 days" or the window; lead_engine.run_scan only records since_days in the scan dict. Nothing to derive; nothing static to change.
+
+24H CACHE: the per-domain cache (GuestReportStore.find_cached, GUEST_REPORT_CACHE_HOURS) does NOT key on the window. After changing
+ GUEST_REPORT_SCAN_DAYS, a report cached under the old window is still copied for up to GUEST_REPORT_CACHE_HOURS (default 24h). Not changed.
+
+TESTS: tests/test_guest_scan_days.py - default 30; override 60 and 90; >90 (91, 100000) clamp to 90; <1 (0, -5) clamp to 1; non-numeric
+ (abc, "", 30.5, 1e2, None) -> 30; run() scan receives the configured value (30/60/90/500->90/x->30); rescan() receives it (30/60/90/0->1);
+ the probe receives it. All 24 pass.
+ Full suite, origin/main copy vs change (separate copies): base 52 failed / 6974 passed / 3 errors; change 52 failed / 6998 passed / 3 errors.
+ Failure sets identical: NEW none, GONE none (the 55 are pre-existing). tests/test_staging_seed.py alone: 34 passed.
+ NOTE: a first full run showed 10 extra failures; cause was my own mutation loop (a mutant "default=31" had the same file size and mtime
+ second as the restored file, so Python reused a stale .pyc). Source was correct; caches cleared and the full suite re-run from scratch
+ with PYTHONDONTWRITEBYTECODE=1: no new failures.
+MUTATIONS (8, all caught): no upper clamp; no lower clamp; bad value -> 90; wrong env var name; probe hardcoded 30; run() hardcoded 30;
+ rescan() hardcoded 30; default changed to 31.
+
+SCOPE: logics.py and every file not listed above byte-identical to base (cmp). Matching, thresholds, caching, qualified() untouched.
+
+LIMITS: raising the window means more rows retrieved and scored per source (MySQL walks id-descending with an unindexed date expression;
+ Mongo reads more documents), so slower reports and more SOURCE_DEADLINE (30s) timeouts - which now also keep a report out of the cache.
+ Not measured (tests use doubles only; production row counts / indexes UNKNOWN). Measure on staging before raising above 30.
