@@ -3,7 +3,8 @@ report_page.py - the view model for the public guest report page (GET /report/{i
 
 `build_view(doc, now)` is the ONLY thing the template receives. It is a whitelist: it copies the few fields a guest may see and nothing else,
 so a field that is added to a stored report later can never leak by accident. What a guest NEVER receives, in HTML or JSON:
-  - any source URL (lead url, community, author, source id), so the post cannot be found without an account;
+  - any source URL (lead url, community, author, source id) EXCEPT the stored `url` of each of the first FREE_LEADS leads, and only when it is a plain
+    http(s) link (safe_url): every locked lead's URL stays out of the HTML and the JSON, so those posts cannot be found without an account;
   - the leads beyond the first FREE_LEADS (only their number);
   - outreach drafts, scores, reasons.
 Everything shown is rendered with Jinja autoescape (AI text and quotes from public posts are untrusted).
@@ -20,6 +21,18 @@ QUOTE_CAP = 400
 
 def _t(v, cap=FIELD_CAP) -> str:
     return " ".join(str(v or "").split())[:cap]
+
+
+def safe_url(v) -> str:
+    """The stored lead url unchanged if it is a plain absolute http(s) link, else "". Never builds or edits a URL."""
+    if not isinstance(v, str) or not (0 < len(v) <= 2000) or v != v.strip() or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in v):
+        return ""
+    try:
+        from urllib.parse import urlsplit
+        u = urlsplit(v)
+        return v if u.scheme in ("http", "https") and u.hostname else ""
+    except Exception:
+        return ""
 
 
 def _list(v, n=6) -> list:
@@ -53,7 +66,8 @@ def free_leads(doc: dict, now) -> list:
     out = []
     for l in leads[:guest_report.free_leads()]:
         out.append({"quote": _t((l.get("evidence") or {}).get("quote"), QUOTE_CAP), "label": _t(l.get("label"), 40),
-                    "source": _t(platforms.label(l.get("platform"), "Public post"), 40), "age": age_text(l.get("published_at"), now)})
+                    "source": _t(platforms.label(l.get("platform"), "Public post"), 40), "age": age_text(l.get("published_at"), now),
+                    "url": safe_url(l.get("url"))})
     return out
 
 
