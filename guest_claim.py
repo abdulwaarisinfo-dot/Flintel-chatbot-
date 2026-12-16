@@ -68,6 +68,11 @@ def claim(store, profiles, lead_store, report_id: str, email: str, now=None, tra
     store.finish_claim(report_id, email, landing, scan.get("scan_id"))
     if result == "claimed":
         track("signup_completed", report_id=report_id)
+        try:
+            import guest_monitor                      # bounded re-scans of the claimed report (flag GUEST_REPORT_RESCAN_ENABLED, default off); never blocks the claim
+            guest_monitor.start(store, doc, now)
+        except Exception:
+            pass
     return {"result": result, "landing": landing}
 
 
