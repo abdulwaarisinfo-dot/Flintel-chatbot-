@@ -282,7 +282,7 @@ def test_a_monitor_start_failure_is_logged_with_its_type_and_never_blocks_the_cl
     assert msgs and "KeyError" in msgs[0] and "secret-detail" not in msgs[0] and "a@example.com" not in msgs[0]
 
 
-def test_an_unclaimed_report_is_never_monitored(monkeypatch):
+def test_a_finished_row_that_never_went_through_run_or_claim_has_no_monitor(monkeypatch):
     monkeypatch.setenv("GUEST_REPORT_RESCAN_ENABLED", "true")
     s = mstore()
     rid = done_report(s)
@@ -632,3 +632,204 @@ def test_locked_leads_stay_out_of_the_page_after_a_frozen_merge(env, monkeypatch
     assert h.count("<article") == 3 and "We found 6 leads for you" in h
     for body in (h, js):
         assert "/comments/7/" not in body and "shown_source_ids" not in body
+
+
+# ══ rescan v3 (a): the monitor starts when the report FINISHES ══
+def _ai_built(mode="ai"):
+    return {"mode": mode, "label": None if mode == "ai" else "Basic understanding", "model": "m" if mode == "ai" else None, "attempts": 1 if mode == "ai" else 0,
+            "usage": {"input_tokens": 1, "output_tokens": 1}, "fallback_reason": None if mode == "ai" else "no_api_key", "ai": dict(AIP)}
+
+
+def _run_report(s, monkeypatch=None, now=T0, mode="ai", kind="url", **kw):
+    rid = (s.create("g1", "url", "acme.com", None, T0) if kind == "url" else s.create("g1", "description", None, "We sell dog biscuits", T0))["report_id"]
+    built = _ai_built(mode)
+    d = deps(s, build_ai=lambda facts=None, description=None: built, analyze=lambda u: {"status": "analyzed", "facts": {"title": "T", "description": "x"}},
+             scan_leads=[lead(1), lead(2)], now=now, **kw)
+    return rid, rj.run(rid, d)
+
+
+def test_run_starts_the_monitor_at_finish_and_the_schedule_counts_from_the_finish_time(monkeypatch):
+    monkeypatch.setenv("GUEST_REPORT_RESCAN_ENABLED", "true")
+    s = mstore()
+    finish = T0 + timedelta(minutes=3)
+    rid, ok = _run_report(s, now=finish)
+    assert ok is True
+    doc = s.get(rid)
+    mon = doc["monitor"]
+    assert doc["status"] == "done" and doc.get("claimed_by") is None                       # nobody has claimed it: it is monitored anyway
+    assert mon["enabled"] and mon["step"] == 0 and mon["schedule"] == [15, 60, 360, 1440]
+    assert mon["t0"].replace(tzinfo=timezone.utc) == finish and mon["next_scan_at"].replace(tzinfo=timezone.utc) == finish + timedelta(minutes=15)
+
+
+def test_description_reports_with_an_ai_profile_are_monitored_too(monkeypatch):
+    monkeypatch.setenv("GUEST_REPORT_RESCAN_ENABLED", "true")
+    s = mstore()
+    rid, ok = _run_report(s, kind="description")
+    assert ok and s.get(rid)["monitor"]["enabled"] is True
+
+
+def test_no_monitor_without_the_flag_or_for_basic_understanding_or_a_failed_report(monkeypatch):
+    s = mstore()
+    rid, ok = _run_report(s)
+    assert ok and "monitor" not in s.get(rid)                                               # flag off
+    monkeypatch.setenv("GUEST_REPORT_RESCAN_ENABLED", "true")
+    rid, ok = _run_report(s, mode="basic")
+    assert ok and "monitor" not in s.get(rid)                                               # no AI profile
+    rid = s.create("g1", "url", "acme.com", None, T0)["report_id"]
+    d = deps(s, analyze=boom, now=T0)
+    assert rj.run(rid, d) is False and "monitor" not in s.get(rid)                          # failed
+
+
+def test_a_monitor_start_failure_never_fails_the_report(monkeypatch, caplog):
+    monkeypatch.setenv("GUEST_REPORT_RESCAN_ENABLED", "true")
+
+    def broken(*a, **k):
+        raise KeyError("secret-detail")
+    monkeypatch.setattr(gm, "start", broken)
+    s = mstore()
+    with caplog.at_level("WARNING", logger="flintel"):
+        rid, ok = _run_report(s)
+    assert ok is True and s.get(rid)["status"] == "done"
+    msgs = [r.getMessage() for r in caplog.records if "monitor not started" in r.getMessage()]
+    assert msgs and "KeyError" in msgs[0] and "secret-detail" not in msgs[0]
+
+
+def test_a_later_claim_is_a_no_op_for_a_report_that_already_has_a_monitor(monkeypatch):
+    monkeypatch.setenv("GUEST_REPORT_RESCAN_ENABLED", "true")
+    s = mstore()
+    rid, _ = _run_report(s, now=T0)
+    before = s.get(rid)["monitor"]
+    ls = _lead_store()
+    out = guest_claim.claim(s, _Profiles(), ls, rid, "a@example.com", T0 + timedelta(minutes=5), track=lambda *a, **k: None)
+    assert out["result"] == "claimed"
+    assert s.get(rid)["monitor"] == before                                                  # same t0, same schedule, same next_scan_at: nothing restarted
+
+
+def test_the_claim_still_starts_a_monitor_for_a_report_that_finished_without_one(monkeypatch):
+    s = mstore()
+    rid, _ = _run_report(s, now=T0)                                                         # flag was off at the finish
+    assert "monitor" not in s.get(rid)
+    monkeypatch.setenv("GUEST_REPORT_RESCAN_ENABLED", "true")
+    claim_time = T0 + timedelta(minutes=5)
+    guest_claim.claim(s, _Profiles(), _lead_store(), rid, "a@example.com", claim_time, track=lambda *a, **k: None)
+    assert s.get(rid)["monitor"]["t0"].replace(tzinfo=timezone.utc) == claim_time           # the fallback counts from the claim
+
+
+def test_monitor_not_started_at_finish_when_the_active_cap_is_full(monkeypatch):
+    monkeypatch.setenv("GUEST_REPORT_RESCAN_ENABLED", "true")
+    monkeypatch.setenv("GUEST_REPORT_RESCAN_MAX_ACTIVE", "1")
+    s = mstore()
+    r1, _ = _run_report(s)
+    r2, ok = _run_report(s)
+    assert ok and "monitor" in s.get(r1) and "monitor" not in s.get(r2)
+
+
+# ══ rescan v3 (b): a CLAIMED report's new leads are copied to its owner ══
+class _Profiles:
+    def get(self, e): return None
+    def save(self, e, p): return p
+
+
+def _lead_store():
+    import lead_store
+    c = mongomock.MongoClient().db
+    return lead_store.LeadStore(c.scans, c.leads, c.quota)
+
+
+OWNER = "owner@example.com"
+
+
+def _claimed(monkeypatch, leads=(), ls=None, claim=True):
+    """a monitored report; with claim=True it is claimed by OWNER through guest_claim (so the owner already has the claim-time copy)."""
+    monkeypatch.setenv("GUEST_REPORT_RESCAN_ENABLED", "true")
+    s = mstore()
+    rid = done_report(s, leads=leads)
+    ls = ls or _lead_store()
+    if claim:
+        assert guest_claim.claim(s, _Profiles(), ls, rid, OWNER, T0, track=lambda *a, **k: None)["result"] == "claimed"
+    else:
+        assert gm.start(s, s.get(rid), T0)
+    return s, rid, ls
+
+
+def _rescan(s, rid, ls, found, at=16):
+    now = T0 + timedelta(minutes=at)
+    assert gm.claim_due(s, "w", now)
+    return rj.rescan(rid, "w", deps(s, scan_leads=found, now=now, lead_store=ls))
+
+
+def _owner_rows(ls):
+    return {r["source_id"]: r for r in ls.leads.find({"owner_key": OWNER}, {"_id": 0})}
+
+
+def test_rescan_copies_only_new_leads_to_the_owner_and_never_touches_existing_rows(monkeypatch):
+    s, rid, ls = _claimed(monkeypatch, leads=[lead(1), lead(2)])
+    rows = _owner_rows(ls)
+    assert set(rows) == {"src1", "src2"}
+    ls.set_status(OWNER, rows["src1"]["lead_id"], "contacted")                                # the owner has worked on a lead
+    ls.set_notes(OWNER, rows["src2"]["lead_id"], "call on monday")
+    before = _owner_rows(ls)
+    scans_before = ls.scans.count_documents({"owner_key": OWNER})
+    found = [lead(1, "High potential", 99), lead(2, "High potential", 99), lead(3), lead(4)]   # stronger versions of src1 and src2, two new
+    assert _rescan(s, rid, ls, found) == "ok"
+    after = _owner_rows(ls)
+    assert set(after) == {"src1", "src2", "src3", "src4"}
+    assert after["src1"] == before["src1"] and after["src2"] == before["src2"]                # byte-for-byte: status, notes, scores, timestamps, scan ids
+    assert after["src1"]["status"] == "contacted" and after["src2"]["notes"] == "call on monday"
+    assert after["src3"]["status"] == "new" and after["src3"]["from_guest_report"] == rid and after["src3"]["lead_id"] and after["src3"]["owner_key"] == OWNER
+    assert ls.scans.count_documents({"owner_key": OWNER}) == scans_before + 1
+    scan = ls.scans.find_one({"owner_key": OWNER, "counts.from_rescan": True})
+    assert scan["lead_source_ids"] == ["src3", "src4"] and after["src3"]["first_seen_scan"] == scan["scan_id"]
+    assert s.get(rid)["status"] == "done" and len(s.get(rid)["leads"]) == 4                    # the report itself merged as before
+
+
+def test_nothing_is_copied_for_an_unclaimed_report(monkeypatch):
+    s, rid, ls = _claimed(monkeypatch, leads=[lead(1)], claim=False)
+    assert _rescan(s, rid, ls, [lead(1), lead(2)]) == "ok"
+    assert ls.leads.count_documents({}) == 0 and ls.scans.count_documents({}) == 0
+    assert len(s.get(rid)["leads"]) == 2
+
+
+def test_no_new_leads_means_no_scan_record(monkeypatch):
+    s, rid, ls = _claimed(monkeypatch, leads=[lead(1), lead(2)])
+    n = ls.scans.count_documents({})
+    assert _rescan(s, rid, ls, [lead(1), lead(2)]) == "ok"
+    assert ls.scans.count_documents({}) == n and ls.leads.count_documents({}) == 2
+
+
+def test_a_failed_copy_does_not_fail_the_rescan_and_the_next_one_catches_up(monkeypatch, caplog):
+    s, rid, ls = _claimed(monkeypatch, leads=[lead(1)])
+    real = ls.save_scan
+
+    def broken(*a, **k):
+        raise ConnectionError("secret mongo uri")
+    ls.save_scan = broken
+    with caplog.at_level("WARNING", logger="flintel"):
+        assert _rescan(s, rid, ls, [lead(1), lead(2)]) == "ok"
+    msgs = [r.getMessage() for r in caplog.records if "copy to owner failed" in r.getMessage()]
+    assert msgs and "ConnectionError" in msgs[0] and "secret" not in msgs[0]
+    assert set(_owner_rows(ls)) == {"src1"} and [l["source_id"] for l in s.get(rid)["leads"]] == ["src1", "src2"]
+    assert s.get(rid)["monitor"]["failures"] == 0 and s.get(rid)["monitor"]["step"] == 1      # the scan itself counted as a success
+    ls.save_scan = real
+    assert _rescan(s, rid, ls, [], at=61) == "ok"                                             # the next scan finds nothing, but copies the lead it missed
+    assert set(_owner_rows(ls)) == {"src1", "src2"}
+
+
+def test_copy_uses_the_claiming_account_not_the_report_guest_key(monkeypatch):
+    s, rid, ls = _claimed(monkeypatch, leads=[lead(1)])
+    assert _rescan(s, rid, ls, [lead(1), lead(9)]) == "ok"
+    assert ls.leads.count_documents({"owner_key": OWNER}) == 2 and ls.leads.count_documents({"owner_key": {"$ne": OWNER}}) == 0
+
+
+def test_the_claim_during_a_rescan_window_does_not_duplicate_rows(monkeypatch):
+    """claimed_by is set BEFORE the claim-time copy runs; a rescan in between and the claim copy must end with one row per source_id."""
+    monkeypatch.setenv("GUEST_REPORT_RESCAN_ENABLED", "true")
+    s = mstore()
+    rid = done_report(s, leads=[lead(1)])
+    ls = _lead_store()
+    assert gm.start(s, s.get(rid), T0)
+    assert s.claim_report(rid, OWNER, T0) == "claimed"                                       # claimed, claim copy not yet done
+    assert _rescan(s, rid, ls, [lead(1), lead(2)]) == "ok"
+    guest_claim.claim(s, _Profiles(), ls, rid, OWNER, T0, track=lambda *a, **k: None)
+    rows = list(ls.leads.find({"owner_key": OWNER}))
+    assert sorted(r["source_id"] for r in rows) == ["src1", "src2"]
