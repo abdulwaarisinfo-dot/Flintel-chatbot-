@@ -77,6 +77,7 @@ Generated from the code on branch `feature/search-modes-universal-intelligence`:
 | `GUEST_REPORT_LEASE_SECONDS` | 7 Search integrations | Lease of the running job (a lapsed lease marks the report failed) | No | `60` | default | none | no |
 | `GUEST_REPORT_QUEUE_SECONDS` | 7 Search integrations | A report still queued after this long is marked failed | No | `120` | default | none | no |
 | `GUEST_REPORT_MAX_QUERIES` | 7 Search integrations | Search queries each source gets from one guest report (1-12; 12 is Hacker News's own cap, 6 restores the old number). Signed-in lead scans always use 6 | No | `12` | default | bounds load | no |
+| `GUEST_REPORT_GOOGLE_DISCOVERY` | 7 Search integrations | `true` makes the guest report's single profile call also return up to 20 search keywords and hands them, off-thread, to the existing Google RapidAPI flow (`google.search_google_for_reddit_posts`, stubs in `flintel_google_posts` with `reddit_fetched:false`). Needs `RAPIDAPI_KEY`; about 10 paid calls per non-cached report | No | `false` | default | cost, extra output tokens | no |
 | `GUEST_REPORT_MAX_JOBS` | 7 Search integrations | Report jobs running at once per process (1-32) | No | `4` | default | bounds load | no |
 | `GUEST_FREE_LEADS` | 7 Search integrations | Leads a guest sees in part on the report page (used from Phase 2) | No | `3` | default | none | no |
 | `RAPIDAPI_GOOGLE_HOST` | 7 Search integrations | Paid Google-discovery host | No | `google-search116.p.rapidapi.com` | UNSET | PAID | no |
