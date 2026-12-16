@@ -71,8 +71,8 @@ def claim(store, profiles, lead_store, report_id: str, email: str, now=None, tra
         try:
             import guest_monitor                      # bounded re-scans of the claimed report (flag GUEST_REPORT_RESCAN_ENABLED, default off); never blocks the claim
             guest_monitor.start(store, doc, now)
-        except Exception:
-            pass
+        except Exception as exc:
+            log.warning("guest report monitor not started after claim (%s)", type(exc).__name__)
     return {"result": result, "landing": landing}
 
 
