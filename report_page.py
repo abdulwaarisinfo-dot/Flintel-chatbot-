@@ -79,6 +79,13 @@ def sources() -> list:
         return []
 
 
+def monitoring(doc: dict, now) -> dict:
+    """{"next": "16 Dec, 14:30 UTC"} only while a re-scan is genuinely scheduled for this (claimed) report; else {}. Nothing about what a check found."""
+    import guest_monitor
+    nxt = guest_monitor.next_check(doc, now)
+    return {"next": nxt.strftime("%d %b, %H:%M UTC").lstrip("0")} if nxt else {}
+
+
 def build_view(doc: dict, now=None) -> dict:
     """state: progress | done | few | failed | expired. `few` = finished with fewer than FREE_LEADS qualified leads (never padded)."""
     from report_routes import STAGE_LABELS, FAILURE_MESSAGES, GENERIC_FAILURE   # one source of truth for the wording
@@ -95,5 +102,5 @@ def build_view(doc: dict, now=None) -> dict:
     shown = free_leads(doc, now)
     total = len([l for l in (doc.get("leads") or []) if isinstance(l, dict)])      # the stored list IS the guard-passed list
     return {"report_id": doc.get("report_id"), "state": "done" if total >= guest_report.free_leads() else "few", "domain": domain, "total": total, "leads": shown,
-            "locked": max(0, total - len(shown)), "understanding": understanding(doc), "sources": sources(),
+            "locked": max(0, total - len(shown)), "understanding": understanding(doc), "sources": sources(), "monitoring": monitoring(doc, now),
             "description": _t(doc.get("description"), 200) if doc.get("kind") == "description" else ""}
