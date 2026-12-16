@@ -84,9 +84,11 @@ def test_new_account_by_email_from_the_report_page_to_the_dashboard(live, integr
     base = w["base"]
     ctx, pg = new_page(integrity_browser, base)
     rid = make_done(w, pg, base)
-    # the page shows only the free leads and no source link
+    # the page shows only the 3 free leads, each with a View Post link; the locked leads' source links are absent
     html = pg.content()
-    assert html.count("<article") == 3 and "reddit.com/r/" not in html
+    assert html.count("<article") == 3 and html.count("View Post") == 3
+    assert all(f"/r/x/comments/{i}/t/" in html for i in (0, 1, 2))
+    assert not any(f"/comments/{i}/" in html for i in (3, 4))
     pg.click("#cta-email")
     assert pg.locator("#a-email").is_visible()
     pg.fill("#a-email", "browser@example.com")
