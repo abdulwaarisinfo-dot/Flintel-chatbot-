@@ -69,7 +69,7 @@ def claim(store, profiles, lead_store, report_id: str, email: str, now=None, tra
     if result == "claimed":
         track("signup_completed", report_id=report_id)
         try:
-            import guest_monitor                      # bounded re-scans of the claimed report (flag GUEST_REPORT_RESCAN_ENABLED, default off); never blocks the claim
+            import guest_monitor                      # normally a no-op: report_job.run already started the monitor when the report finished; this catches a report that has none (flag GUEST_REPORT_RESCAN_ENABLED, default off); never blocks the claim
             guest_monitor.start(store, doc, now)
         except Exception as exc:
             log.warning("guest report monitor not started after claim (%s)", type(exc).__name__)
