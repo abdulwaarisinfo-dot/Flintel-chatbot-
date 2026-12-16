@@ -22,7 +22,7 @@ AIP = {"summary": "Booking software for tour operators.", "sells": "Online booki
 def _env(monkeypatch):
     monkeypatch.setenv("GUEST_REPORT_IP_SALT", "a-test-salt-that-is-long-enough")
     for k in ("GUEST_REPORT_ENQUEUE_COLLECTOR", "GUEST_REPORT_RESCAN_ENABLED", "GUEST_REPORT_RESCAN_MINUTES", "GUEST_REPORT_RESCAN_MAX_ACTIVE",
-              "GUEST_REPORT_COLLECTOR_DAILY_CAP"):
+              "GUEST_REPORT_COLLECTOR_DAILY_CAP", "GUEST_REPORT_COLLECTOR_KEYWORDS_ORDER"):
         monkeypatch.delenv(k, raising=False)
     gr._logged.clear()
 
@@ -94,7 +94,7 @@ def _enqueue_recorder():
     return calls, lambda topic, kws, platform: calls.append((topic, list(kws), platform))
 
 
-def test_collector_enqueues_once_per_domain_with_phrases_then_terms_capped(monkeypatch):
+def test_collector_enqueues_once_per_domain_terms_first_by_default_capped(monkeypatch):
     monkeypatch.setenv("GUEST_REPORT_ENQUEUE_COLLECTOR", "true")
     s = mstore()
     calls, enq = _enqueue_recorder()
@@ -103,7 +103,7 @@ def test_collector_enqueues_once_per_domain_with_phrases_then_terms_capped(monke
     assert info["state"] == "queued" and len(calls) == 1
     topic, kws, platform = calls[0]
     assert topic == "guest:acme.com" and platform == "reddit" and len(kws) == 20
-    assert kws[0] == AIP["buyer_phrases"][0] and len({k.lower() for k in kws}) == 20            # phrases first, de-duplicated case-insensitively
+    assert kws[:2] == AIP["product_terms"] and kws[2] == AIP["buyer_phrases"][0] and len({k.lower() for k in kws}) == 20     # terms first (the default), de-duplicated case-insensitively
     assert s.get(rid)["collector"]["state"] == "queued" and s.get(rid)["collector"]["topic_key"] == "guest:acme.com"
     again = gm.request_collection(s, s.get(done_report(s)), AIP, enq, T0 + timedelta(hours=23))
     assert again["state"] == "recent" and len(calls) == 1                                       # never twice within 24 h
@@ -146,7 +146,7 @@ def test_collector_skips_when_not_applicable(monkeypatch):
     assert calls == []
 
 
-def test_collector_failure_never_fails_the_report_and_blocks_a_retry_for_24h(monkeypatch):
+def test_collector_failure_never_fails_the_report_and_a_retry_is_possible(monkeypatch):
     monkeypatch.setenv("GUEST_REPORT_ENQUEUE_COLLECTOR", "true")
     s = mstore()
     rid = s.create("g1", "url", "acme.com", None, T0)["report_id"]
@@ -158,7 +158,42 @@ def test_collector_failure_never_fails_the_report_and_blocks_a_retry_for_24h(mon
     assert rj.run(rid, d) is True
     doc = s.get(rid)
     assert doc["status"] == "done" and doc["collector"]["state"] == "failed"
-    assert gm.request_collection(s, s.get(done_report(s)), AIP, bad, T0)["state"] == "recent"
+    assert s.counters.count_documents({"slot": "domain"}) == 0                         # the domain marker is gone ...
+    assert s.counters.find_one({"key": "collector"})["count"] == 0                      # ... and the daily slot was given back
+    calls, ok = _enqueue_recorder()
+    assert gm.request_collection(s, s.get(done_report(s)), AIP, ok, T0)["state"] == "queued" and len(calls) == 1      # so a retry now goes through
+    assert gm.request_collection(s, s.get(done_report(s)), AIP, ok, T0)["state"] == "recent" and len(calls) == 1
+
+
+def test_a_failed_enqueue_does_not_use_up_the_daily_cap(monkeypatch):
+    monkeypatch.setenv("GUEST_REPORT_ENQUEUE_COLLECTOR", "true")
+    monkeypatch.setenv("GUEST_REPORT_COLLECTOR_DAILY_CAP", "1")
+    s = mstore()
+
+    def bad(*a):
+        raise RuntimeError("x")
+    for i in range(3):
+        assert gm.request_collection(s, s.get(done_report(s, f"s{i}.com")), AIP, bad, T0)["state"] == "failed"
+    calls, ok = _enqueue_recorder()
+    assert gm.request_collection(s, s.get(done_report(s, "s9.com")), AIP, ok, T0)["state"] == "queued"
+
+
+def test_keyword_order_is_configurable_terms_first_by_default(monkeypatch):
+    ai = {"product_terms": ["t1", "t2"], "buyer_phrases": ["p1", "p2", "T1"]}
+    assert gm.keywords_order() == "terms_first" and gm.collector_keywords(ai) == ["t1", "t2", "p1", "p2"]
+    monkeypatch.setenv("GUEST_REPORT_COLLECTOR_KEYWORDS_ORDER", "phrases_first")
+    assert gm.collector_keywords(ai) == ["p1", "p2", "T1", "t2"]
+    monkeypatch.setenv("GUEST_REPORT_COLLECTOR_KEYWORDS_ORDER", " Terms_First ")
+    assert gm.collector_keywords(ai) == ["t1", "t2", "p1", "p2"]
+    monkeypatch.setenv("GUEST_REPORT_COLLECTOR_KEYWORDS_ORDER", "nonsense")
+    assert gm.keywords_order() == "terms_first"
+    monkeypatch.setenv("GUEST_REPORT_COLLECTOR_KEYWORDS_ORDER", "phrases_first")
+    big = dict(AIP, buyer_phrases=[f"looking for a tool number {i}" for i in range(25)])
+    kws = gm.collector_keywords(big)
+    assert kws[0] == "looking for a tool number 0" and len(kws) == 20 and "travel booking" not in kws          # phrases fill the cap, so the terms are cut
+    monkeypatch.delenv("GUEST_REPORT_COLLECTOR_KEYWORDS_ORDER")
+    kws = gm.collector_keywords(big)
+    assert kws[:2] == ["travel booking", "Tour Software"] and len(kws) == 20                                  # terms first: both terms survive the cut
 
 
 def test_basic_understanding_reports_never_ask_the_collector(monkeypatch):
@@ -224,6 +259,27 @@ def test_claiming_a_report_starts_its_monitor_through_guest_claim(monkeypatch):
     assert out["result"] == "claimed" and s.get(rid)["monitor"]["enabled"] is True
     out2 = guest_claim.claim(s, Profiles(), Leads(), rid, "a@example.com", T0, track=lambda *a, **k: None)
     assert out2["result"] == "mine" and s.get(rid)["monitor"]["step"] == 0
+
+
+def test_a_monitor_start_failure_is_logged_with_its_type_and_never_blocks_the_claim(monkeypatch, caplog):
+    s = mstore()
+    rid = done_report(s, leads=[lead(i) for i in range(4)])
+
+    def broken(*a, **k):
+        raise KeyError("secret-detail")
+    monkeypatch.setattr(gm, "start", broken)
+
+    class Profiles:
+        def get(self, e): return None
+        def save(self, e, p): return p
+
+    class Leads:
+        def save_scan(self, e, scan): return {"scan_id": "sc1"}
+    with caplog.at_level("WARNING", logger="flintel"):
+        out = guest_claim.claim(s, Profiles(), Leads(), rid, "a@example.com", T0, track=lambda *a, **k: None)
+    assert out["result"] == "claimed"
+    msgs = [r.getMessage() for r in caplog.records if "monitor not started after claim" in r.getMessage()]
+    assert msgs and "KeyError" in msgs[0] and "secret-detail" not in msgs[0] and "a@example.com" not in msgs[0]
 
 
 def test_an_unclaimed_report_is_never_monitored(monkeypatch):
@@ -443,8 +499,8 @@ def test_copy_appears_only_while_a_rescan_is_genuinely_scheduled(env, monkeypatc
     assert "Still gathering" not in get(c, rid).text                                       # the loop's flag is off: nothing is running, so nothing is claimed
     monkeypatch.setenv("GUEST_REPORT_RESCAN_ENABLED", "true")
     h = get(c, rid).text
-    assert "Still gathering conversations for your business. Next check around" in h and 'id="monitoring-note"' in h
-    assert "UTC" in h and "will find" not in h and "we will" not in h.lower().replace("we will never", "")
+    assert "Still gathering conversations for your business. Next check in about 20 minutes." in h and 'id="monitoring-note"' in h
+    assert "UTC" not in h.split('id="monitoring-note"')[1].split("</p>")[0] and "will find" not in h and "we will" not in h.lower().replace("we will never", "")
     for over in ({"enabled": False}, {"next_scan_at": None}):
         _monitor(store, rid, **over)
         assert "Still gathering" not in get(c, rid).text, over
@@ -477,3 +533,102 @@ def test_page_shows_the_real_merged_count_and_locked_leads_stay_absent(env, monk
         assert not any(f"/comments/{i}/" in body for i in range(3, 11)) and "hidden title" not in body and "SECRET DRAFT" not in body
     assert [x for x in __import__("re").findall(r'href="(https?://[^"]+)"', h) if not x.startswith("https://fonts.")] == \
         [f"https://www.reddit.com/r/secretsub/comments/{i}/hidden_{i}/" for i in range(3)]        # only the 3 free leads' View Post links
+
+
+def _note(c, rid):
+    h = get(c, rid).text
+    return h.split('id="monitoring-note"')[1].split("</p>")[0] if 'id="monitoring-note"' in h else None
+
+
+def test_page_note_is_relative_and_hidden_when_more_than_10_minutes_overdue(env, monkeypatch):
+    c, store, _ = env
+    monkeypatch.setenv("GUEST_REPORT_RESCAN_ENABLED", "true")
+    rid = make(store, [plead(i) for i in range(5)])
+    now = datetime.now(timezone.utc)
+    for delta, want in ((timedelta(minutes=45, seconds=20), "in about 45 minutes"), (timedelta(hours=6), "in about 6 hours"), (timedelta(seconds=30), "shortly"),
+                        (-timedelta(minutes=9), "shortly")):
+        _monitor(store, rid, next_scan_at=now + delta)
+        note = _note(c, rid)
+        assert note and f"Next check {want}." in note and "UTC" not in note and ":" not in note.split("Next check")[1].split(".")[0], (delta, note)
+    for late in (11, 90, 3000):
+        _monitor(store, rid, next_scan_at=now - timedelta(minutes=late))
+        assert _note(c, rid) is None, late
+
+
+# ── item 6: the free leads are frozen ──
+def test_free_order_puts_the_shown_ones_first_and_is_the_old_rule_with_nothing_frozen():
+    leads = [lead(1, "Relevant"), lead(2, "High potential"), lead(3, "Relevant"), lead(4, "High potential"), lead(5, "Relevant")]
+    assert [l["source_id"] for l in gm.free_order(leads, None, 3)] == ["src2", "src4", "src1"]            # unchanged original rule
+    assert [l["source_id"] for l in gm.free_order(leads, ["src1", "src3", "src5"], 3)] == ["src1", "src3", "src5"]
+    assert [l["source_id"] for l in gm.free_order(leads, ["src3", "gone"], 3)] == ["src3", "src2", "src4"]  # an unknown id is skipped; the rest fill by label
+    assert [l["source_id"] for l in gm.free_order(leads, ["src1", "src3", "src5"], 2)] == ["src1", "src3"]  # never more than n
+
+
+def test_merge_upgrades_a_frozen_lead_but_never_changes_its_quote_or_url():
+    old = [lead(1, "Relevant", 40), lead(2, "Relevant", 40)]
+    better = lead(1, "High potential", 95)
+    better["url"] = "https://www.reddit.com/r/other/comments/999/changed/"
+    better["evidence"] = {"kind": "exact_quote", "quote": "a different quote", "extra": "kept"}
+    other = dict(lead(2, "High potential", 95), url="https://www.reddit.com/r/other/comments/998/x/", evidence={"kind": "exact_quote", "quote": "new quote 2"})
+    merged, added, replaced = gm.merge_leads(old, [better, other], frozen=["src1"])
+    m1, m2 = merged
+    assert (m1["label"], m1["score"]) == ("High potential", 95) and m1["url"] == old[0]["url"] and m1["evidence"]["quote"] == "quote 1" and m1["evidence"]["extra"] == "kept"
+    assert m2["url"].endswith("/998/x/") and m2["evidence"]["quote"] == "new quote 2"                    # a lead that was not shown may still be replaced whole
+    assert replaced == 2 and old[0]["evidence"]["quote"] == "quote 1"
+
+
+def _shown(c, rid):
+    import re
+    return re.findall(r"quote (\d+)", get(c, rid).text)
+
+
+def test_rescan_never_displaces_the_shown_free_leads_and_new_leads_go_behind(monkeypatch):
+    old = [lead(i, "Relevant", 40) for i in range(1, 6)]
+    s, rid = _monitored(monkeypatch, leads=old)
+    shown_before = [l["source_id"] for l in gm.free_order(s.get(rid)["leads"], None, 3)]
+    assert shown_before == ["src1", "src2", "src3"]
+    now = T0 + timedelta(minutes=16)
+    assert gm.claim_due(s, "w", now)
+    fresh = [lead(10, "High potential", 99), lead(11, "High potential", 98), lead(4, "High potential", 97)]      # better than every shown lead; src4 was NOT shown
+    assert rj.rescan(rid, "w", deps(s, scan_leads=fresh, now=now)) == "ok"
+    doc = s.get(rid)
+    assert doc["shown_source_ids"] == shown_before
+    from report_page import free_leads
+    assert [x["quote"] for x in free_leads(doc, now)] == ["quote 1", "quote 2", "quote 3"]                  # the page shows the same three, same order
+    assert [l["source_id"] for l in doc["leads"]][:5] == [f"src{i}" for i in range(1, 6)] and len(doc["leads"]) == 7
+    # a later scan: still the same three; an upgrade of a shown lead keeps its slot, quote and url
+    later = T0 + timedelta(minutes=61)
+    assert gm.claim_due(s, "w", later)
+    up = dict(lead(2, "High potential", 99), url="https://www.reddit.com/r/z/comments/777/z/", evidence={"kind": "exact_quote", "quote": "rewritten"})
+    assert rj.rescan(rid, "w", deps(s, scan_leads=[up, lead(12, "High potential", 99)], now=later)) == "ok"
+    doc = s.get(rid)
+    shown = free_leads(doc, later)
+    assert [x["quote"] for x in shown] == ["quote 1", "quote 2", "quote 3"] and shown[1]["label"] == "High potential"
+    assert shown[1]["url"] == old[1]["url"] and doc["shown_source_ids"] == shown_before
+    assert doc["counts"]["qualified"] == len(doc["leads"]) == 8 and doc["leads"][1]["score"] == 99
+
+
+def test_a_report_with_fewer_free_leads_than_slots_fills_them_without_moving_the_shown_ones(monkeypatch):
+    s, rid = _monitored(monkeypatch, leads=[lead(1, "Relevant"), lead(2, "Relevant")])
+    now = T0 + timedelta(minutes=16)
+    assert gm.claim_due(s, "w", now)
+    assert rj.rescan(rid, "w", deps(s, scan_leads=[lead(5, "High potential", 90), lead(6, "Relevant")], now=now)) == "ok"
+    doc = s.get(rid)
+    assert doc["shown_source_ids"] == ["src1", "src2"]
+    from report_page import free_leads
+    assert [x["quote"] for x in free_leads(doc, now)] == ["quote 1", "quote 2", "quote 5"]             # the open slot takes the best new lead; the two shown stay first
+
+
+def test_locked_leads_stay_out_of_the_page_after_a_frozen_merge(env, monkeypatch):
+    c, store, _ = env
+    monkeypatch.setenv("GUEST_REPORT_RESCAN_ENABLED", "true")
+    leads = [plead(i) for i in range(5)]
+    rid = make(store, leads)
+    shown = gm.shown_ids(leads, None, 3)
+    merged, _, _ = gm.merge_leads(leads, [dict(plead(7), label="High potential", score=99)], frozen=shown)
+    store.reports.update_one({"report_id": rid}, {"$set": {"leads": merged, "shown_source_ids": shown, "counts": {"qualified": len(merged)}}})
+    h = get(c, rid).text
+    js = c.get(f"/report/{rid}/status").text
+    assert h.count("<article") == 3 and "We found 6 leads for you" in h
+    for body in (h, js):
+        assert "/comments/7/" not in body and "shown_source_ids" not in body
