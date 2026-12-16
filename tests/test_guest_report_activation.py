@@ -5,6 +5,7 @@ fallback to the old flow; no secret, raw IP, stack trace or setting name reaches
 import logging
 import sys
 import threading
+import re
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -245,7 +246,10 @@ def test_end_to_end_submit_worker_polling_and_page(guest_env, monkeypatch):
     assert doc["status"] == "done" and doc["lease_until"] is None and doc["lease_owner"] and doc["counts"]["qualified"] == 3
     page = c.get(f"/report/{rid}")
     assert page.status_code == 200 and "We found 3 leads for you" in page.text and "Here's what we understood about you" in page.text
-    assert "reddit.com/r/" not in page.text
+    stored = sorted(l["url"] for l in doc["leads"] if l.get("url"))               # all 3 are free leads: exactly their stored urls are on the page
+    shown = sorted(h for h in re.findall(r'href="(https?://[^"]+)"', page.text) if not h.startswith("https://fonts."))
+    assert shown == stored and len(stored) == 3
+    assert "reddit.com" not in _status(c, rid).text                              # the JSON never carries a source url
 
 
 def test_the_worker_renews_its_lease_while_working(guest_env, monkeypatch):
