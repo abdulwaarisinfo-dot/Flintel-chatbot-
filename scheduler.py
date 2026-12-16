@@ -446,3 +446,54 @@ def start_trending_keywords_scheduler():
         )
     except Exception as exc:
         log.warning(f"Trending-keywords scheduler: could not start: {exc}")
+
+
+# ── (GUEST REPORT RE-SCANS) a second, independent loop ───────────────────────────────────────────────────────────
+# Re-scans claimed guest reports on the bounded schedule of guest_monitor (GUEST_REPORT_RESCAN_MINUTES). Own flag, default OFF
+# (GUEST_REPORT_RESCAN_ENABLED); it does not touch the trending cycle above, its state document or its flag. Every scan is leased to one worker by
+# ONE atomic find_one_and_update on the report row (guest_monitor.claim_due); with MongoDB unavailable it does nothing (there is NO in-memory
+# fallback without the claim). No model call, no Google RapidAPI.
+GUEST_RESCAN_POLL_SECONDS = 60
+
+
+def _guest_rescan_once(worker: str) -> bool:
+    """Claim and run ONE due report. True when a report was handled (the loop then looks for another straight away)."""
+    import guest_monitor
+    import guest_report
+    import report_job
+    store = guest_report.default_store()
+    if store is None:
+        return False
+    doc = guest_monitor.claim_due(store, worker)
+    if doc is None:
+        return False
+    report_job.rescan(doc["report_id"], worker, report_job.Deps(store=store))
+    return True
+
+
+async def _guest_rescan_loop():
+    import uuid
+    worker = uuid.uuid4().hex
+    while True:
+        try:
+            handled = await asyncio.to_thread(_guest_rescan_once, worker)
+        except Exception as exc:                       # type only: a message could echo document content
+            log.warning(f"Guest report re-scan loop: {type(exc).__name__}")
+            handled = False
+        if not handled:
+            await asyncio.sleep(GUEST_RESCAN_POLL_SECONDS)
+
+
+def start_guest_rescan_scheduler():
+    """Call once at startup, next to start_trending_keywords_scheduler. Does nothing unless GUEST_REPORT_RESCAN_ENABLED (and the guest report
+    feature) are on. Never raises."""
+    try:
+        import guest_monitor
+        import guest_report
+        if not (guest_monitor.rescan_enabled() and guest_report.enabled()):
+            return None
+        asyncio.create_task(_guest_rescan_loop())
+        log.info("Guest report re-scan loop started (schedule minutes: %s).", guest_monitor.schedule_minutes())
+    except Exception as exc:
+        log.warning(f"Guest report re-scan loop: could not start ({type(exc).__name__})")
+
