@@ -399,9 +399,11 @@ def rescan(report_id: str, worker: str, deps: Deps = None) -> str:
                 pass
         scan = d.scan(scan_profile_with_phrases(ai), connectors, since_days=SCAN_DAYS, source_deadline=SOURCE_DEADLINE)
         passed = [l for l in (scan.get("leads") or []) if qualified(l)]
-        merged, added, replaced = guest_monitor.merge_leads(doc.get("leads"), passed, MAX_STORED_LEADS)
+        n_free = guest_report.free_leads()
+        frozen = guest_monitor.shown_ids(doc.get("leads"), doc.get("shown_source_ids"), n_free)       # what the page shows now: a merge must not displace it
+        merged, added, replaced = guest_monitor.merge_leads(doc.get("leads"), passed, MAX_STORED_LEADS, frozen=frozen)
         labels_q, sources_q = _tally(merged)
-        fields = {"leads": merged, "counts.qualified": len(merged), "counts.high_potential": labels_q.get("High potential", 0),
+        fields = {"leads": merged, "shown_source_ids": frozen, "counts.qualified": len(merged), "counts.high_potential": labels_q.get("High potential", 0),
                   "counts.label_counts_qualified": labels_q, "counts.source_mix": sources_q}
         ok = guest_monitor.finish_ok(store, report_id, worker, mon, fields, added, d.now())
         log.info("guest report %s rescan: scanned=%s qualified_new=%s replaced=%s total=%s", report_id[:8], len(scan.get("leads") or []), added, replaced, len(merged))
