@@ -103,7 +103,12 @@ def _default_connectors(selected):
     if "reddit" in selected:
         def _reddit(queries, since_days, limit):
             import logics
-            return logics.get_matched_signals("lead-scan", queries, "reddit", limit=limit, since_days=since_days, user_query=" ".join(queries[:2]))
+            state = {}                                  # the matcher's own in/out scan_state: how it tells "scored, found nothing" from "could not score"
+            records = logics.get_matched_signals("lead-scan", queries, "reddit", limit=limit, since_days=since_days, user_query=" ".join(queries[:2]),
+                                                 scan_state=state)
+            if lead_connectors.embedding_unusable(records, state):
+                raise lead_connectors.StoredSearchUnavailable()
+            return records
         out.append(lead_connectors.StoredRedditConnector(_reddit))
     return out
 
