@@ -332,6 +332,12 @@ async def gzip_html_pages(request: Request, call_next):
 @app.on_event("startup")
 async def _start_trending_keywords_scheduler():
     trending_keywords_scheduler.start_trending_keywords_scheduler()
+    try:   # second loop, own flag GUEST_REPORT_RESCAN_ENABLED (default off); must never block startup
+        _start_rescan = getattr(trending_keywords_scheduler, "start_guest_rescan_scheduler", None)
+        if _start_rescan:
+            _start_rescan()
+    except Exception:
+        log.exception("guest rescan scheduler did not start")
 
 # Password hashing context — bcrypt, industry-standard for this use case.
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
