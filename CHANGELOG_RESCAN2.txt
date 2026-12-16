@@ -1,0 +1,46 @@
+CHANGELOG_RESCAN2.txt - rescan v2: items 6-10 (named *_RESCAN2 so they cannot overwrite CHANGELOG.txt / DELETE_FILES.txt / the v1 notes)
+
+BASE: current GitHub main, commit 7cf96d07f0915e46a70f327df96606bc9d84a7f4 (fetched from origin just before starting; it contains the rescan v1 commits).
+Files in this ZIP are the final versions on top of that commit; DIFF_RESCAN2.patch has the exact diffs. No conflicts: nothing else changed.
+Still off by default: GUEST_REPORT_ENQUEUE_COLLECTOR, GUEST_REPORT_RESCAN_ENABLED. No env var changed. Nothing committed, pushed or deployed.
+
+6. FROZEN FREE LEADS (guest_monitor.py, report_job.py, report_page.py)
+   - New field on the report row: shown_source_ids = the source_ids of the free leads the page is showing, in display order.
+   - Page rule (guest_monitor.free_order, used by report_page.free_leads): the stored shown ids first, then the remaining leads by label (High potential, Relevant), scan order inside a label,
+     up to GUEST_REPORT_FREE_LEADS. With no shown_source_ids it is exactly the old rule, so existing and never-rescanned reports are unchanged.
+   - Each rescan, BEFORE merging, stores what the page shows right now as shown_source_ids (same update, same lease guard as the merge). So a lead that filled an open free slot at one
+     merge is frozen at the next one. A report that had fewer free leads than slots keeps those first; the open slot takes the best lead by label (the "few" case, never padded).
+   - merge_leads(old, new, cap, frozen): a frozen lead can still be upgraded (label, score, other fields) by a stronger record, but keeps its stored evidence.quote and url. New leads are
+     appended behind (they land in the locked set). Nothing is deleted or evicted; the 50 cap is unchanged. Upgraded non-shown leads are replaced whole, as in v1.
+   - HOW "SHOWN" IS DEFINED: the page is a read-only GET, so nothing is written when a visitor looks. "Shown" = what the page would show for the stored leads at the moment a rescan starts
+     (the page is deterministic). A report nobody opened is frozen the same way, which is harmless.
+   - The freeze starts at the FIRST RESCAN. Free leads of a report that has not been rescanned yet are not stored, but nothing can change them before that rescan, and it freezes them first.
+   - Locked leads: unchanged. Their urls/quotes are still absent from the HTML and JSON, and shown_source_ids is not in the page view model (tests check both).
+   - Known gap: a lead without a source_id cannot be frozen by id. Qualified leads carry one in normal data; not verified for every connector.
+   - published_at of a frozen lead may still change on an upgrade (only quote and url are pinned, as asked), so its "N days ago" text can change.
+
+7. PAGE NOTE (report_page.monitoring, templates/report.html)
+   - "Still gathering conversations for your business. Next check in about 45 minutes. A check may find nothing new." No clock time, no UTC.
+   - Wording: under 90 min = "in about N minutes"; 90 min or more = "in about N hours" (so a 6-hour step does not read "360 minutes" - a small extension of your example); within a minute or up to 10 minutes
+     overdue = "shortly"; MORE than 10 minutes overdue = no note at all (the loop may not be running). Still only while the flag is on, the monitor enabled, the report done and unexpired.
+   - The text is computed when the page is rendered; an open page does not count down.
+
+8. request_collection: if enqueue raises, the domain marker is deleted and the daily slot is given back, then state "failed" is recorded. A retry is possible at once.
+   CHANGED TEST: v1's test_collector_failure_never_fails_the_report_and_blocks_a_retry_for_24h asserted the opposite (a failure blocked the domain for 24 h). It was rewritten for the new rule
+   (test_collector_failure_never_fails_the_report_and_a_retry_is_possible); the report still finishes "done". Risk to know: if enqueue_search_job raised AFTER it had stored the job, a retry
+   enqueues again; logics.enqueue_search_job upserts by topic_key, so it re-pends the same job rather than creating a second one.
+
+9. guest_claim: a failure starting the monitor now logs a warning with the exception TYPE only ("guest report monitor not started after claim (KeyError)"): no message text, no email. The claim still succeeds.
+
+10. GUEST_REPORT_COLLECTOR_KEYWORDS_ORDER = terms_first | phrases_first, default terms_first (anything else = default). THIS FLIPS v1's behaviour, which was phrases first; per your request.
+    Because the list is cut at 20, the order decides which keywords survive when there are more than 20. Documented in .env.example and FLINTEL_ENV_REFERENCE.md.
+
+TESTS (tests/test_guest_rescan.py: 30 -> 39 tests; no existing test weakened or removed)
+ - Changed for the new spec, assertions kept as strict: the v1 collector-order test (now terms first), the v1 collector-failure test (item 8), the v1 page-copy test (item 7 wording, no UTC).
+ - New: keyword order (default, phrases_first, invalid), failed enqueue frees marker + slot and does not use the daily cap, claim logs the exception type without leaking its message or the email,
+   relative note at several distances and the >10-minutes-overdue hiding, free_order, frozen merge keeps quote/url but upgrades label/score, a rescan never displaces the shown leads (two scans,
+   including an upgrade of a shown lead), the few-leads case, locked leads and shown_source_ids absent from HTML and JSON.
+ - 9 mutations, each caught: freeze ignored, quote not kept, marker kept, slot kept, default order flipped, overdue still shown, frozen not passed to merge, shown ids not stored, claim log removed.
+ - Full suite, same machine, run side by side: untouched main 7cf96d07 = 52 failed, 6962 passed, 3 errors; this change = 52 failed, 6971 passed, 3 errors.
+   NEW failures: none. Gone: none. The 52 + 3 are the same pre-existing set (e.g. test_keepalive.py), untouched here.
+ - Not exercised: real Mongo, the real collector, a real browser on the page note.
