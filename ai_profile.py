@@ -22,6 +22,7 @@ Environment (read at call time):
   GUEST_REPORT_LLM_ENABLED          true (default) / false -> basic deterministic profile only, no model call
   GUEST_REPORT_LLM_MODEL            model for THIS call only (letters, digits . _ : -, at most 40 characters); empty or invalid = use LLM_MODEL
   GUEST_REPORT_LLM_TIMEOUT_SECONDS  per-call timeout, default 30 (1-60)
+  GUEST_REPORT_GOOGLE_DISCOVERY     true / false (default false): also return up to 20 search keywords in the same call (report_job passes them to google.py)
   GUEST_REPORT_LLM_MAX_TOKENS       visible output token cap, default 1100 (100-2000; the profile plus up to 15 buyer-intent phrases); LLM_REASONING_HEADROOM is added like logics.py does
 """
 import json
@@ -44,10 +45,13 @@ MAX_ITEM = 60
 MAX_PLACE = 60
 MAX_PHRASES = 15                  # buyer-intent phrases kept, at most
 MIN_PHRASE_WORDS, MAX_PHRASE_WORDS, MAX_PHRASE_CHARS = 3, 16, 120
+KEYWORD_TARGET = 20               # search keywords asked for when Google discovery is on (the answer may hold fewer; it is never padded)
+KEYWORD_TOKENS = 450              # extra output budget for those keywords, added only when the feature is on
+MIN_KEYWORD_WORDS, MAX_KEYWORD_WORDS, MAX_KEYWORD_CHARS = 2, 8, 80
 NEAR_DUPLICATE = 0.75             # token-set Jaccard at or above this = the same phrase reworded
 MAX_INPUT_CHARS = 4000            # what is sent to the model about the business, in total
 
-_CTRL = re.compile(r"[\x00-\x1f\x7f]")
+_CTRL = re.compile(r"[\x00-\x1f\x7f  ]")
 _WS = re.compile(r"\s+")
 
 INSTRUCTIONS = (
@@ -82,10 +86,29 @@ SCHEMA = {
         "buyer_phrases": _STR_LIST,
     },
 }
+KEYWORD_INSTRUCTIONS = (
+    " search_keywords: exactly 20 short Google search phrases, each 2 to 8 words, that a real BUYER of this business might type when looking for "
+    "what it sells or describing the problem it solves. Specific to this business; no brand names, URLs or quotation marks; no phrase repeated or "
+    "lightly reworded. Use only what the text supports. If the text supports fewer than 20 distinct phrases, return fewer; never pad."
+)
 BASE_KEYS = {"summary", "sells", "ideal_customers", "problems_solved", "geography", "competitors", "product_terms"}   # buyer_phrases is optional on parse
 
 
 # ── configuration (environment, read at call time) ──────────────────────────────────────────────────────────────
+def keywords_enabled() -> bool:
+    """GUEST_REPORT_GOOGLE_DISCOVERY (default OFF): the one profile call also returns up to 20 search keywords for the existing Google flow."""
+    return _env_bool("GUEST_REPORT_GOOGLE_DISCOVERY", False)
+
+
+def schema_for(with_keywords: bool) -> dict:
+    if not with_keywords:
+        return SCHEMA
+    sch = dict(SCHEMA)
+    sch["required"] = list(SCHEMA["required"]) + ["search_keywords"]
+    sch["properties"] = dict(SCHEMA["properties"], search_keywords=_STR_LIST)
+    return sch
+
+
 def _env_bool(name, default):
     raw = os.getenv(name)
     if raw is None or not raw.strip():
@@ -177,18 +200,18 @@ def _business_text(facts: dict = None, description: str = None) -> str:
 def build_payload(business_text: str) -> dict:
     effort = getattr(config, "LLM_REASONING_EFFORT", "low")
     headroom = int(getattr(config, "LLM_REASONING_HEADROOM", 2048) or 0)
+    kw = keywords_enabled()
     return {
         "model": model_name(),
-        "instructions": INSTRUCTIONS,
+        "instructions": INSTRUCTIONS + (KEYWORD_INSTRUCTIONS if kw else ""),
         "input": "<<<BUSINESS_TEXT\n" + business_text + "\nBUSINESS_TEXT>>>",
-        "text": {"format": {"type": "json_schema", "name": "guest_report_business_profile", "schema": SCHEMA, "strict": True}},
+        "text": {"format": {"type": "json_schema", "name": "guest_report_business_profile", "schema": schema_for(kw), "strict": True}},
         "reasoning": {"effort": effort if effort in ("low", "medium", "high") else "low"},
-        "max_output_tokens": max_tokens() + max(0, headroom),
+        "max_output_tokens": max_tokens() + (KEYWORD_TOKENS if kw else 0) + max(0, headroom),
         "store": False,
     }
 
 
-# ── HTTP failures: what is logged, and which ones are worth a second try ─────────────────────────────────────────────
 _IDENT = re.compile(r"[^A-Za-z0-9_.\-]")
 NO_RETRY_STATUSES = frozenset((400, 401, 403, 404, 422))     # a resend of the identical request cannot succeed: bad request, key, access, model, URL
 PERMANENT_429_CODES = frozenset(("insufficient_quota", "billing_not_active", "billing_hard_limit_reached"))
@@ -316,6 +339,38 @@ def clean_phrases(raw, grounding: str = "", limit: int = MAX_PHRASES) -> list:
     return out
 
 
+def clean_keywords(raw, grounding: str = "", limit: int = KEYWORD_TARGET) -> list:
+    """Validated Google search keywords from model output: strings only; markup, URLs, emails and control characters rejected; 2-8 words and at most
+    80 characters; de-duplicated (exact and near-duplicate); GROUNDED in the business text; at most `limit`; NEVER padded."""
+    if not isinstance(raw, list):
+        return []
+    ground = _content_tokens(grounding)
+    out, seen_text, seen_tokens = [], set(), []
+    for item in raw:
+        if not isinstance(item, str):
+            continue
+        kw = _text(item, 300).strip(" \t\"'“”‘’.,;:!?-")
+        if not kw or len(kw) > MAX_KEYWORD_CHARS or _UNSAFE.search(kw) or '"' in kw:
+            continue
+        words = kw.split()
+        if not (MIN_KEYWORD_WORDS <= len(words) <= MAX_KEYWORD_WORDS):
+            continue
+        if sum(c.isalpha() or c.isspace() or c in "'-&" for c in kw) < 0.85 * len(kw):
+            continue
+        key = " ".join(w.lower() for w in words)
+        toks = _content_tokens(kw)
+        if key in seen_text or not toks or not (toks & ground):
+            continue
+        if any(len(toks & t) / float(len(toks | t)) >= NEAR_DUPLICATE for t in seen_tokens):
+            continue
+        seen_text.add(key)
+        seen_tokens.append(toks)
+        out.append(kw)
+        if len(out) >= limit:
+            break
+    return out
+
+
 def parse_response(data, grounding: str = ""):
     """The validated, length-limited profile dict, or None. Strict: the response must be completed and its text exactly one JSON object with
     exactly the schema's keys and types; anything else (extra or missing keys, wrong types, unknown scope, incomplete response) is None."""
@@ -331,7 +386,7 @@ def parse_response(data, grounding: str = ""):
         if text is None:
             return None
         obj = json.loads(text)
-        if not isinstance(obj, dict) or (set(obj) - {"buyer_phrases"}) != BASE_KEYS:
+        if not isinstance(obj, dict) or (set(obj) - {"buyer_phrases", "search_keywords"}) != BASE_KEYS:
             return None
         for k in ("summary", "sells", "ideal_customers", "problems_solved"):
             if not isinstance(obj[k], str):
@@ -353,6 +408,10 @@ def parse_response(data, grounding: str = ""):
                                                                     out["problems_solved"], " ".join(out["product_terms"])]))
         if phrases:                                      # a bad or empty phrase list never costs the profile: it is simply left out
             out["buyer_phrases"] = phrases
+        kws = clean_keywords(obj.get("search_keywords"), " ".join([grounding, out["summary"], out["sells"], out["ideal_customers"],
+                                                                  out["problems_solved"], " ".join(out["product_terms"])]))
+        if kws:                                          # only when the feature asked for them; an empty list is simply left out
+            out["search_keywords"] = kws
         if len(out["sells"]) < 10:                       # without a usable "what it sells" nothing downstream can work: treat as a failure
             return None
         return out
