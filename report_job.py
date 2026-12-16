@@ -213,6 +213,8 @@ def source_reason(src: dict, probe, now, key_present: bool = None):
         if int(src.get("retrieved") or 0) > 0:
             return None
         state, detail = src.get("state"), str(src.get("detail") or "")
+        if state == "failed" and detail == lead_connectors.EMBEDDING_DETAIL:
+            return lead_connectors.EMBEDDING_UNAVAILABLE
         if state == "failed":
             return "timed_out" if detail.startswith("The search did not finish") else "source_failed"
         if state == "unavailable":
@@ -236,6 +238,12 @@ def source_reason(src: dict, probe, now, key_present: bool = None):
         return "no_matches"
     except Exception:
         return "unknown"
+
+
+def embedding_failed(sources) -> bool:
+    """True when any source row (counts.sources, or the scan's coverage sources) failed because the search could not be embedded."""
+    return any(isinstance(s, dict) and s.get("state") == "failed" and (s.get("reason") == lead_connectors.EMBEDDING_UNAVAILABLE
+                                                                        or s.get("detail") == lead_connectors.EMBEDDING_DETAIL) for s in sources or [])
 
 
 def _cost_estimate(model, usage):
@@ -359,6 +367,8 @@ def run(report_id: str, deps: Deps = None) -> bool:
         log.info("guest report %s quality: scanned=%s qualified=%s labels_all=%s labels_qualified=%s sources=%s understanding=%s source_reasons=%s",
                  report_id[:8], len(all_leads), len(passed), labels_all, labels_q, sources_q, built["mode"],
                  {x["key"]: x.get("reason") for x in counts["sources"] if x.get("reason")})
+        if embedding_failed(counts["sources"]) and not passed:
+            return _fail(d, doc, worker, lead_connectors.EMBEDDING_UNAVAILABLE)      # a search that could not run is not "no qualified leads": failed, try again
         store.set_stage(report_id, worker, "ranking", "done", d.now())
         ok = store.finish(report_id, worker, {
             "ai": {"profile": built["ai"], "mode": built["mode"], "label": built.get("label"), "model": built.get("model"),
@@ -413,6 +423,8 @@ def rescan(report_id: str, worker: str, deps: Deps = None) -> str:
                 pass
         scan = d.scan(scan_profile_with_phrases(ai), connectors, since_days=SCAN_DAYS, source_deadline=SOURCE_DEADLINE)
         passed = [l for l in (scan.get("leads") or []) if qualified(l)]
+        if not passed and embedding_failed((scan.get("coverage") or {}).get("sources")):
+            raise ValueError("embedding_unavailable")                   # not a clean "nothing new": the scan failed, so the step is retried (and counted)
         n_free = guest_report.free_leads()
         frozen = guest_monitor.shown_ids(doc.get("leads"), doc.get("shown_source_ids"), n_free)       # what the page shows now: a merge must not displace it
         merged, added, replaced = guest_monitor.merge_leads(doc.get("leads"), passed, MAX_STORED_LEADS, frozen=frozen)
