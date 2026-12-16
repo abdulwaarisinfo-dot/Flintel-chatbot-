@@ -276,13 +276,16 @@ class GuestReportStore:
         return None
 
     def find_cached(self, domain: str, now=None):
-        """A finished, unexpired report for the same domain made within GUEST_REPORT_CACHE_HOURS, or None."""
+        """A finished, unexpired report for the same domain made within GUEST_REPORT_CACHE_HOURS, or None. A report in which ANY source failed
+        (counts.sources[].state == "failed", whatever else it found) is never served from here, so a search that could not run is never repeated
+        to the next visitor as a result."""
         hours = cache_hours()
         if not domain or hours <= 0:
             return None
         now = _utc(now)
         doc = self.reports.find_one({"kind": "url", "domain": domain, "status": "done", "finished_at": {"$gte": now - timedelta(hours=hours)},
-                                     "expires_at": {"$gt": now}}, sort=[("finished_at", -1)])
+                                     "expires_at": {"$gt": now}, "counts.sources": {"$not": {"$elemMatch": {"state": "failed"}}}},
+                                    sort=[("finished_at", -1)])
         return dict(doc) if doc else None
 
     def clone(self, src: dict, guest_key: str, now=None) -> dict:
