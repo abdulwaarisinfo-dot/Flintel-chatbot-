@@ -32,11 +32,21 @@ import lead_intent
 
 log = logging.getLogger("flintel")
 
-SCAN_DAYS = 30
+SCAN_DAYS_DEFAULT = 30
+SCAN_DAYS_MAX = 90                 # qualified() only accepts posts up to lead_engine.HISTORICAL_DAYS (90) old, so a longer window cannot add leads
 SOURCE_DEADLINE = 30.0
 MAX_STORED_LEADS = 50
 SURFACED = ("High potential", "Relevant")
 HEARTBEAT_MIN_SECONDS = 2.0        # the lease is renewed every max(this, lease / 3) seconds
+
+
+def scan_days() -> int:
+    """The publication-time window (days) every guest scan uses: the first scan, the source probe and the bounded re-scans. GUEST_REPORT_SCAN_DAYS,
+    an integer clamped to 1-90; default 30; an invalid value falls back to 30. Read on every call, so the three uses always agree."""
+    try:
+        return max(1, min(SCAN_DAYS_MAX, int(os.getenv("GUEST_REPORT_SCAN_DAYS", str(SCAN_DAYS_DEFAULT)))))
+    except (TypeError, ValueError):
+        return SCAN_DAYS_DEFAULT
 
 
 def max_queries() -> int:
@@ -229,7 +239,7 @@ def source_reason(src: dict, probe, now, key_present: bool = None):
             if not key_present:
                 return "no_embedding_key"               # the stored posts are searched by embedding; without a key nothing can be compared
             try:
-                found = probe(SCAN_DAYS, now)
+                found = probe(scan_days(), now)
             except Exception as exc:
                 log.warning("guest report source probe failed (%s)", type(exc).__name__)
                 return "unknown"
@@ -339,7 +349,7 @@ def run(report_id: str, deps: Deps = None) -> bool:
                 pass
         profile = scan_profile_with_phrases(built["ai"])
         google_info = start_google(d, built["ai"].get("search_keywords"), keys)
-        scan = d.scan(profile, connectors, since_days=SCAN_DAYS, source_deadline=SOURCE_DEADLINE)
+        scan = d.scan(profile, connectors, since_days=scan_days(), source_deadline=SOURCE_DEADLINE)
         store.set_stage(report_id, worker, "searching", "done", d.now())
         if lost.is_set():
             return False
@@ -421,7 +431,7 @@ def rescan(report_id: str, worker: str, deps: Deps = None) -> str:
                 c.max_queries = cap
             except Exception:
                 pass
-        scan = d.scan(scan_profile_with_phrases(ai), connectors, since_days=SCAN_DAYS, source_deadline=SOURCE_DEADLINE)
+        scan = d.scan(scan_profile_with_phrases(ai), connectors, since_days=scan_days(), source_deadline=SOURCE_DEADLINE)
         passed = [l for l in (scan.get("leads") or []) if qualified(l)]
         if not passed and embedding_failed((scan.get("coverage") or {}).get("sources")):
             raise ValueError("embedding_unavailable")                   # not a clean "nothing new": the scan failed, so the step is retried (and counted)
