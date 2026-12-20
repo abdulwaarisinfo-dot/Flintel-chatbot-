@@ -90,7 +90,8 @@ def test_few_leads_is_honest_and_never_padded(env):
 def test_zero_leads(env):
     c, store, _ = env
     h = get(c, make(store, [])).text
-    assert "We found no qualified leads this time" in h and "<article" not in h and "fewer than 3" in h
+    assert "We found 0 qualified leads this time" in h and "<article" not in h and "fewer than 3" not in h     # (PRELAUNCH) approved wording
+    assert 'href="/get-leads"' in h and "Try another website" in h
 
 
 def test_basic_understanding_is_labelled(env):
@@ -207,7 +208,8 @@ def test_view_model_is_a_whitelist(env):
     _, store, _ = env
     rid = make(store, [lead(i) for i in range(5)])
     v = report_page.build_view(store.get(rid))
-    assert set(v) <= {"report_id", "state", "domain", "total", "leads", "locked", "understanding", "sources", "description", "monitoring"}
+    assert set(v) <= {"report_id", "state", "domain", "total", "leads", "locked", "understanding", "sources", "description", "monitoring",
+                      "coverage_status", "incomplete"}      # (PRELAUNCH) a status string and a bool: no URL, lead or quote
     assert all(set(l) == {"quote", "label", "source", "age", "url"} for l in v["leads"]) and len(v["leads"]) == 3 and v["locked"] == 2
 
 
