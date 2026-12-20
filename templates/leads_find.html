@@ -9,7 +9,7 @@
 {% if error == 'failed' %}<div class="notice">The scan could not be completed. Nothing was saved. Please try again.</div>{% endif %}
 <div class="card"><b>Your business</b><p class="meta">{{ profile.user.sells }}</p><a class="btn small" href="/leads/profile">Edit business profile</a></div>
 {% if not sources %}
-  <div class="card empty"><h2>No source is available right now</h2><p>No platform is currently connected for lead discovery. Please try again later.</p></div>
+  <div class="card empty"><div class="ui-empty-icon"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg></div><h2>No source is available right now</h2><p>No platform is currently connected for lead discovery. Please try again later.</p></div>
 {% else %}
 <form method="post" action="/leads/find" class="card" id="scan-form">
   <b>Where should Flintel look?</b>
