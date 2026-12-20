@@ -24,7 +24,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>Find People Already Asking for What You Sell — Flintel</title>
 <meta name="description" content="Paste your website. Flintel finds public Reddit and Hacker News posts where buyers ask for a tool, a provider or a recommendation, each with the exact quote and a source link. No guaranteed leads.">
-<link rel="canonical" href="{{ canonical_url }}">
+<link rel="canonical" href="{{ canonical_url }}">{% if google_site_verification %}
+<meta name="google-site-verification" content="{{ google_site_verification }}">{% endif %}{% if org_jsonld %}
+<script type="application/ld+json">{{ org_jsonld | safe }}</script>{% endif %}
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Flintel">
 <meta property="og:title" content="Find People Already Asking for What You Sell — Flintel">
