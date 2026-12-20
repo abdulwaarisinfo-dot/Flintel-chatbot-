@@ -455,11 +455,30 @@ def refresh_lead(lead: dict, now: datetime = None) -> dict:
     return out
 
 
-def scan_statement(counts: dict, cov: dict) -> str:
-    """The one sentence about the outcome. Zero leads is reported as zero ONLY for a complete scan; otherwise it says the search was incomplete."""
-    if counts["displayed"] > 0:
-        base = f"{counts['displayed']} possible lead{'s' if counts['displayed'] != 1 else ''} found, {counts['current_leads']} of them current."
+_COVERAGE_STATUSES = ("complete", "partial", "unavailable")
+
+
+def coverage_view(cov) -> dict:
+    """(SCAN FIX) A stored scan's coverage as the dict the pages read: {"status", "reasons", "sources", ...}. A normal scan stores that dict; a scan
+    copied from a guest report (guest_claim, guest_monitor) stores only the status string or None. Unknown -> "unavailable", never "complete"."""
+    if isinstance(cov, dict):
+        status = cov.get("status") if cov.get("status") in _COVERAGE_STATUSES else "unavailable"
+        return dict(cov, status=status, reasons=list(cov.get("reasons") or []), sources=list(cov.get("sources") or []))
+    return {"status": cov if cov in _COVERAGE_STATUSES else "unavailable", "reasons": [], "sources": []}
+
+
+def scan_statement(counts: dict, cov, leads=None) -> str:
+    """The one sentence about the outcome. Zero leads is reported as zero ONLY for a complete scan; otherwise it says the search was incomplete.
+    (SCAN FIX) Reads counts with fallbacks, because a scan copied from a guest report stores only {"qualified": n, ...}: displayed falls back to
+    qualified, current_leads to the number of leads passed in (else displayed). `cov` may be the stored dict, a status string or None."""
+    counts = counts or {}
+    cov = coverage_view(cov)
+    displayed = int(counts.get("displayed", counts.get("qualified", 0)) or 0)
+    current = int(counts.get("current_leads", len(leads) if leads is not None else displayed) or 0)
+    if displayed > 0:
+        base = f"{displayed} possible lead{'s' if displayed != 1 else ''} found, {current} of them current."
         return base + ("" if cov["status"] == "complete" else " The search was not complete, so more leads may exist.")
     if cov["status"] == "complete":
         return "No qualified leads were found in the posts retrieved from the sources searched. This is a result of this search, not proof that no demand exists."
-    return "No qualified leads were found, but the search was not complete (" + "; ".join(cov["reasons"]) + "). This does not show that no demand exists."
+    reasons = "; ".join(str(r) for r in cov["reasons"])
+    return "No qualified leads were found, but the search was not complete" + (f" ({reasons})" if reasons else "") + ". This does not show that no demand exists."
