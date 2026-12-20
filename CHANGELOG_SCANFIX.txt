@@ -1,0 +1,38 @@
+FLINTEL - SCAN FIX: KeyError 'displayed' on GET /leads/scan/<id> for scans copied from a guest report (launch blocker)
+Base: origin/main 17315fba. Not committed, pushed or deployed.
+
+CAUSE
+lead_routes.leads_scan (lead_routes.py:261) -> lead_engine.scan_statement (lead_engine.py:460) read counts["displayed"], counts["current_leads"],
+cov["status"] and cov["reasons"] directly. Scans written by guest_claim._scan_from_report (guest_claim.py:42) and guest_monitor.copy_new_leads
+(guest_monitor.py:315) store counts {"qualified": n, "from_guest_report": True[, "from_rescan": True]} and coverage as a status string or None.
+-> KeyError 'displayed'. Fixing only that would then fail on cov["status"] (a str or None). Reproduced on origin/main: KeyError: 'displayed'.
+
+MODIFIED
+- lead_engine.py
+    + coverage_view(cov): stored coverage -> {"status","reasons","sources",...}. Dict: kept, with defaults. Status string: wrapped. None or
+      anything unknown: "unavailable" (never "complete").
+    scan_statement(counts, cov, leads=None): counts read with .get. displayed -> counts["qualified"] when missing; current_leads -> len(leads)
+      when missing (else displayed). cov may be a dict, a string or None. Full scan records give exactly the same sentence as before.
+      One wording change: an incomplete zero-lead scan with NO reasons now reads "...was not complete. This does..." instead of "...complete ().".
+- lead_routes.py
+    leads_scan: counts.setdefault("displayed", qualified or the lead count); the page gets the normalised coverage; statement gets the leads.
+    leads_overview: recent scans get the normalised coverage, so a complete guest scan is tagged Complete, not Incomplete (no crash before;
+      a wrong tag).
+- templates/leads_scan.html
+    Accounting line: a scan without retrieved/duplicates/evaluated counts shows "<n> shown · copied from your guest report" (or "found by a
+    re-check of your guest report") instead of blanks and "counts do not reconcile". Normal scans: unchanged.
+
+NOT CHANGED
+guest_claim.py, guest_monitor.py (what they store), lead_store.py, scanning, scoring, labels, AI, databases, environment.
+
+ADDED
+- tests/test_scan_statement_guest_scans.py (11 tests): records written by the REAL guest_claim._scan_from_report and guest_monitor.copy_new_leads,
+  rendered through the REAL GET /leads/scan/<id> (HTTP 200 + statement text) for (a) guest claim (complete / partial / None / zero leads),
+  (b) rescan record, (c) normal scans (unchanged output), plus the /leads overview tag and unit checks.
+
+OTHER DIRECT counts[...] READS (searched; none read stored guest-copied scans)
+- lead_engine.py:434 (run_scan, on counts it has just built) - safe.
+- report_job.py:367-380 (report counts it has just built) - safe.
+- answer_integrity.py:2095-2443, 2642, 2655 (chat answer counts built in memory) - not lead scans.
+- templates/leads_list.html:7 counts[k] and leads_overview.html counts.* - LeadStore.counts(), computed, always complete.
+- Stored scans are read only by lead_routes.leads_scan, lead_routes.leads_overview and lead_store.list_leads (lead_source_ids only).
