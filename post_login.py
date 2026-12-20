@@ -17,6 +17,7 @@ _RULES = (
     re.compile(r"^/leads(?:/[A-Za-z0-9._~-]+)*/?$"),
     re.compile(r"^/report/[A-Za-z0-9_-]{32}/claim$"),
     re.compile(r"^/onboarding$"),
+    re.compile(r"^/get-leads$"),                               # (GET-LEADS AUTH) back to the landing page after "Sign in" there
 )
 
 
