@@ -121,7 +121,7 @@ def leads_overview(request: Request):
         return _need_login(request)
     profile = _profiles().get(owner)
     counts = _leads().counts(owner, _now()) if profile else None
-    scans = _leads().list_scans(owner, limit=5) if profile else []
+    scans = [dict(s, coverage=lead_engine.coverage_view(s.get("coverage"))) for s in _leads().list_scans(owner, limit=5)] if profile else []
     return _render(request, "leads_overview.html", user, nav="overview", profile=profile, counts=counts, scans=scans)
 
 
@@ -256,9 +256,11 @@ def leads_scan(request: Request, scan_id: str):
     leads.sort(key=lambda x: x.get("published_at") or "", reverse=True)
     leads.sort(key=lead_engine.sort_key)
     counts = dict(scan.get("counts") or {})                    # the header numbers follow the aged leads, not the values stored at scan time
+    counts.setdefault("displayed", counts.get("qualified", len(leads)))   # (SCAN FIX) a scan copied from a guest report stores only "qualified"
     counts.update(high_potential=sum(1 for l in leads if l["label"] == "High potential"), current_leads=sum(1 for l in leads if l.get("is_current")),
                   historical_or_undated=sum(1 for l in leads if l.get("recency") != "recent"))
-    scan = dict(scan, counts=counts, statement=lead_engine.scan_statement(counts, scan.get("coverage") or {"status": "unavailable", "reasons": []}))
+    cov = lead_engine.coverage_view(scan.get("coverage"))     # (SCAN FIX) a guest-copied scan stores the status string (or None), not the dict
+    scan = dict(scan, counts=counts, coverage=cov, statement=lead_engine.scan_statement(counts, cov, leads))
     return _render(request, "leads_scan.html", user, nav="find", scan=scan, leads=leads, profile=_profiles().get(owner))
 
 
