@@ -11,7 +11,7 @@ POST /get-leads/start   Validates the typed website address WITHOUT contacting i
 Nothing here fetches a URL: the only place a website is ever read is lead_routes.leads_profile_save (safe_fetch, signed-in only).
 The router is included by index.py next to lead_routes.router.
 """
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import RedirectResponse
 
 import business_profile
@@ -28,6 +28,9 @@ PENDING_KEY = "pending_website"          # session key read by lead_routes.leads
 FORM_IDS = ("hero", "cta")               # the page has the same form twice; this says which one an error belongs to
 ERROR_TEXT = "Enter a valid website address, for example acme.com."
 _NO_STORE = {"Cache-Control": "no-store"}
+SESSION_COOKIE = "session"                 # Starlette SessionMiddleware's default cookie name (index.py does not change it)
+_PRIVATE_PAGE = {"Cache-Control": "private, no-cache"}
+SIGNUP_NEXT = {"get-leads": "/get-leads"}  # (GET-LEADS AUTH) ?from= values -> fixed, allowlisted return paths (post_login.safe_next); anything else -> /onboarding
 
 
 def _context(request: Request, *, form_id: str = "", value: str = "", error: str = "", describe_value: str = "", describe_location: str = "",
@@ -42,8 +45,12 @@ def _context(request: Request, *, form_id: str = "", value: str = "", error: str
 
 @router.get("/get-leads", include_in_schema=False)
 def get_leads_page(request: Request):
-    """Static landing page: nothing user-specific is read, so a shared cache may keep it (_SEO_CACHE)."""
-    return templates.TemplateResponse(request, "get-leads.html", _context(request), headers=_SEO_CACHE)
+    """Static landing page: nothing user-specific is read, so a shared cache may keep it (_SEO_CACHE).
+    (GET-LEADS AUTH) The HTML is the same for everyone, but a request that carries a session cookie gets that cookie re-sent by SessionMiddleware;
+    such a response is not marked public (index.add_no_cache_headers then sends no-store), so no shared cache (Cloudflare) can ever store one
+    visitor's session cookie and serve it to another."""
+    headers = _PRIVATE_PAGE if SESSION_COOKIE in request.cookies else _SEO_CACHE
+    return templates.TemplateResponse(request, "get-leads.html", _context(request), headers=headers)
 
 
 @router.post("/get-leads/start", include_in_schema=False)
@@ -202,13 +209,13 @@ async def get_leads_describe(request: Request):
 
 
 @router.get("/get-leads/signup", include_in_schema=False)
-def get_leads_signup(request: Request):
+def get_leads_signup(request: Request, from_: str = Query(None, alias="from")):
     """(GUEST REPORT) "Sign up" for someone with no website and no report: straight to the sign-up block, then /onboarding with empty fields.
     The path to return to is remembered in the signed session (post_login.safe_next allowlists "/onboarding")."""
     if not guest_report.active():
         return RedirectResponse("/get-leads", status_code=303)
     try:
-        request.session["post_login_next"] = "/onboarding"
+        request.session["post_login_next"] = SIGNUP_NEXT.get(from_ or "", "/onboarding")
     except Exception:
         pass
-    return templates.TemplateResponse(request, "guest_signup.html", {}, headers={"Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow"})
+    return templates.TemplateResponse(request, "guest_signup.html", {"signin_entry": from_ in SIGNUP_NEXT}, headers={"Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow"})
