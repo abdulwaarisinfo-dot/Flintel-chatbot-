@@ -1,0 +1,40 @@
+CHANGELOG_PRELAUNCH - three approved pre-launch wording fixes for the guest report (/get-leads -> /report/{id}).
+Base: origin/main f4f8eb2b (fetched into a new empty directory). Not committed, pushed or deployed.
+(Notes use distinct names so they cannot overwrite the repo's own CHANGELOG.txt / DELETE_FILES.txt.)
+
+FILES
+ M report_routes.py             FAILURE_MESSAGES: "busy" and "never_started" -> "We're very busy right now. Please try again in a minute."
+ M report_page.py               search_incomplete(counts) + build_view passes coverage_status and incomplete
+ M templates/report.html        incomplete line (few/zero state only); zero-lead heading and "Try another website" link
+ M tests/test_report_page.py    two assertions updated (see TEST CHANGES)
+ A tests/test_prelaunch_report.py   11 new tests
+
+(1) BUSY: report_job.start fails a job that waited too long for a slot as "busy", and get_leads_routes fails one whose thread could not
+    start as "never_started". Both showed the generic "Something went wrong"; now both show the busy message on the report page and in
+    the /status JSON. Other failure codes unchanged.
+(2) SEARCH DID NOT FINISH: build_view now returns coverage_status (counts.coverage_status) and incomplete. incomplete is true when
+    coverage_status is partial/unavailable OR any source row is failed/partial (lead_engine maps a timed-out source to "failed").
+    The line "Part of the search did not finish, so this is not a sign of zero demand." is rendered only inside the few/zero-leads card
+    (state 'few'), never on a done report with 3+ leads. Legacy rows without coverage data show nothing.
+(3) ZERO LEADS: heading "We found 0 qualified leads this time" (was "We found no qualified leads this time"); the "That is fewer than 3,
+    so we are not padding the list." sentence is shown only when 1-2 leads; a "Try another website" link to /get-leads is shown only at 0.
+
+TEST CHANGES TO EXISTING TESTS (both forced by the approved change, neither loosened):
+ - test_report_page.py::test_zero_leads asserted the OLD zero wording ("no qualified leads", "fewer than 3"). It now asserts the approved
+   wording, that "fewer than 3" is absent, and the /get-leads link.
+ - test_report_page.py::test_view_model_is_a_whitelist: the allowed key set gains exactly "coverage_status" (a status string) and
+   "incomplete" (a bool). Everything else is still rejected; leads are still checked field by field.
+
+NOT CHANGED: quotas/limits, matching, scoring, caching, flags, job slots, report_job.py, lead_engine.py, any other template.
+
+TESTS
+ New: 11 passed. Report/guest suites: all pass except the 5 known date-dependent collector tests in test_guest_rescan.py
+ (pre-existing, fail identically on base; cause reported earlier: fixed T0 = 2026-12-16 vs mongomock TTL on the real clock).
+ Full suite, base vs change (separate copies, caches cleared): base 57 failed / 6993 passed / 3 errors; change 57 failed / 7004 passed /
+ 3 errors (+11 = the 11 new tests). Failure sets identical: NEW none, GONE none.
+ tests/test_staging_seed.py alone: 34 passed.
+MUTATIONS (12, all caught): busy message removed; never_started unmapped; incomplete always False; incomplete always True; source states
+ ignored; coverage_status ignored; flag not passed to view; line not rendered; old zero heading; "fewer than 3" shown at zero;
+ try-another removed; try-another shown for 1-2 leads.
+
+NOT VERIFIED: real production reports (FakeCollection + test client only); a real slot-exhaustion "busy" under load.
