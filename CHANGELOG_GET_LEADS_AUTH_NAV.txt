@@ -1,0 +1,34 @@
+FLINTEL - /get-leads sign-in state, Sign in navigation, return to /get-leads, scoped Google account chooser
+Base: origin/main 965b20fb. Not committed, pushed or deployed.
+
+MODIFIED
+- post_login.py
+    safe_next allowlist: + exactly "/get-leads" (no trailing slash, no query, no sub-paths).
+- get_leads_routes.py
+    GET /get-leads: unchanged HTML for everyone. A request WITHOUT a session cookie keeps Cache-Control public, max-age=3600 (and gets no
+      Set-Cookie). A request WITH a session cookie is no longer marked public: SessionMiddleware re-sends that visitor's session cookie on it,
+      so a shared cache (Cloudflare) must never store it. index.add_no_cache_headers turns it into no-store.
+    GET /get-leads/signup: optional ?from=get-leads -> after sign-in the visitor returns to /get-leads (fixed mapping, no free-form URL).
+      Any other value or none -> /onboarding as before. Heading "Sign in or create your free account" only for ?from=get-leads.
+      Flag off: still 303 to /get-leads (unchanged).
+- routes.py
+    + GET /api/me/status -> {"signed_in": false} or {"signed_in": true, "name": <name or email>}. no-store. Reads the session and user
+      record only: no credits, no guest hand-over, no writes.
+    GET /auth/google/login: + optional choose=1 -> passes prompt=select_account to Google. Without it (every chat/index button, ?resume=1)
+      the call is byte-for-byte what it was.
+- templates/get-leads.html
+    Both "Sign in" links (nav + mobile menu): /get-leads/signup?from=get-leads while guest reports are on; "/" (unchanged) while off.
+    + small inline script: fetch /api/me/status; when signed in, both links read "Signed in as <name> · My leads" and go to /leads
+      (textContent only). Signed out or any error: nothing changes.
+- templates/guest_signup.html
+    Continue with Google -> /auth/google/login?choose=1. Sign-in-entry heading/text variant.
+
+ADDED
+- tests/test_get_leads_auth_nav.py (21 tests)
+
+NOT CHANGED
+OAuth callback, _log_user_in, _post_auth_target, email verification, guest cookie, guest credits, report claiming, chat migration,
+onboarding, /get-leads/start, lead scanning/scoring/AI, databases, middleware, environment variables, Render settings.
+
+NOT VERIFIED
+A real Google round trip (account chooser shown, return to /get-leads) - Google is faked in tests. Production behaviour after deploy.
