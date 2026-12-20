@@ -290,7 +290,7 @@
         <li><a href="/billing/upgrade">Pricing</a></li>
       </ul>
       <div class="nav-actions">
-        <a class="link" href="/">Sign in</a>
+        <a class="link" id="nav-signin" href="{{ '/get-leads/signup?from=get-leads' if describe_enabled else '/' }}">Sign in</a>
         <a class="btn btn-dark" href="#start">Find my leads</a>
       </div>
       <details class="menu">
@@ -300,7 +300,7 @@
           <a href="/discover">Discover</a>
           <a href="/find-buyers-on-reddit">Find buyers on Reddit</a>
           <a href="/billing/upgrade">Pricing</a>
-          <a href="/">Sign in</a>
+          <a id="menu-signin" href="{{ '/get-leads/signup?from=get-leads' if describe_enabled else '/' }}">Sign in</a>
         </div>
       </details>
     </nav>
@@ -525,6 +525,24 @@
       Array.prototype.forEach.call(document.querySelectorAll('[data-submit]'), function (b) { b.disabled = false; b.removeAttribute('aria-busy'); });
     });
   })();
+</script>
+<script>
+/* (GET-LEADS AUTH) The page itself is static and shared-cacheable; the signed-in state is read here, per visitor, from a no-store endpoint.
+   Signed out (or any error): nothing changes. Signed in: "Sign in" becomes "Signed in as <name> - My leads" linking to /leads. textContent only. */
+(function () {
+  if (!window.fetch) return;
+  fetch('/api/me/status', { credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' } })
+    .then(function (r) { return r.ok ? r.json() : null; })
+    .then(function (j) {
+      if (!j || j.signed_in !== true) return;
+      var label = 'Signed in' + (j.name ? ' as ' + String(j.name).slice(0, 60) : '') + ' \u00b7 My leads';
+      ['nav-signin', 'menu-signin'].forEach(function (id) {
+        var a = document.getElementById(id); if (!a) return;
+        a.textContent = label; a.href = '/leads'; a.setAttribute('data-signed-in', '1');
+      });
+    })
+    .catch(function () {});
+})();
 </script>
 </body>
 </html>
