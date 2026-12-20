@@ -14,7 +14,8 @@
 <h2>Sources searched</h2>
 <div class="card cov">
   {% for s in cov.sources %}<div><b>{{ s.label }}</b><span class="{{ 'ok' if s.state == 'searched' else 'warn' }}">{{ {'searched':'Searched','partial':'Partly searched','failed':'Failed','unavailable':'Unavailable','unconfirmed':'Not confirmed','not_searched':'Not searched'}.get(s.state, s.state) }}</span><span class="meta">{{ s.retrieved }} retrieved · {{ s.detail }}</span></div>{% endfor %}
-  <div><b>Accounting</b><span class="meta">{{ c.retrieved }} retrieved · {{ c.duplicates }} duplicates · {{ c.evaluated }} evaluated · {{ c.displayed }} shown · {{ c.excluded }} excluded{% if not c.reconciled %} · counts do not reconcile{% endif %}</span></div>
+  {% if c.retrieved is not defined %}<div><b>Accounting</b><span class="meta">{{ c.displayed }} shown · {{ 'found by a re-check of your guest report' if c.from_rescan else 'copied from your guest report' }}</span></div>
+  {% else %}<div><b>Accounting</b><span class="meta">{{ c.retrieved }} retrieved · {{ c.duplicates }} duplicates · {{ c.evaluated }} evaluated · {{ c.displayed }} shown · {{ c.excluded }} excluded{% if not c.reconciled %} · counts do not reconcile{% endif %}</span></div>{% endif %}
 </div>
 {% include "_lead_help.html" %}
 <h2>Leads</h2>
