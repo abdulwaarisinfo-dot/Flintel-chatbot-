@@ -36,6 +36,8 @@ FAILURE_MESSAGES = {
     "not_enough_text": "There was not enough text to understand the business. Please describe it in a sentence.",
     "no_sources": "No lead sources are available right now. Please try again later.",
     "embedding_unavailable": "We could not search the stored conversations just now. This is not a result of zero leads. Please try again in a few minutes.",
+    "busy": "We're very busy right now. Please try again in a minute.",
+    "never_started": "We're very busy right now. Please try again in a minute.",
 }
 GENERIC_FAILURE = "Something went wrong while building this report. Please try again."
 
