@@ -5266,7 +5266,7 @@
         credentials: 'same-origin',
       }).then((response) => {
         if (response.ok) {
-          navigateTo('/', { method: 'GET' });
+          navigateTo('{{ chat_home_url() if chat_home_url is defined else '/' }}', { method: 'GET' });
         } else {
           throw new Error(`Delete failed: ${response.status}`);
         }
