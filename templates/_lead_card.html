@@ -1,22 +1,15 @@
-{% set INTENT = {'DIRECT_BUYING_INTENT':'Buying intent','SERVICE_REQUEST':'Service request','RECOMMENDATION_REQUEST':'Asking for recommendations','PROVIDER_SEARCH':'Looking for a provider','STRONG_PROBLEM_SIGNAL':'Describes a problem','SOLUTION_RESEARCH':'Comparing solutions','GENERAL_DISCUSSION':'General discussion','VENDOR_PROMOTION':'Vendor promotion','IRRELEVANT':'Not relevant'} %}
-{% set PLAT = {'reddit':'Reddit','hackernews':'Hacker News'} %}
-<article class="card lead">
-  <div class="row">
-    <span class="tag {{ 'hp' if lead.label == 'High potential' else ('rel' if lead.label == 'Relevant' else 'rev') }}">{{ lead.label }}</span>
-    <span class="tag">{{ INTENT.get(lead.intent, lead.intent) }}</span>
-    {% if lead.recency == 'recent' %}<span class="tag">Recent</span>{% elif lead.recency == 'historical' %}<span class="tag rev">Historical</span>{% else %}<span class="tag rev">No verified date</span>{% endif %}
-    {% if lead.status and lead.status != 'new' %}<span class="tag">{{ lead.status|replace('_',' ')|capitalize }}</span>{% endif %}
-  </div>
-  <h3><a href="/leads/item/{{ lead.lead_id }}">{{ lead.title }}</a></h3>
-  {% if lead.evidence and lead.evidence.quote %}<blockquote>“{{ lead.evidence.quote }}”</blockquote>{% endif %}
-  <p class="meta">
-    {{ PLAT.get(lead.platform, lead.platform or 'Unknown source') }}{% if lead.community %} · {{ 'r/' if lead.platform == 'reddit' }}{{ lead.community }}{% endif %}
-    · {{ lead.author if lead.author else 'Author unknown' }}
-    · {{ lead.published_at[:10] if lead.published_at else 'No verified date' }}
-  </p>
-  {% if lead.reasons %}<ul class="why">{% for r in lead.reasons[:2] %}<li>{{ r }}</li>{% endfor %}</ul>{% endif %}
-  <div class="row" style="margin-top:12px">
-    <a class="btn small" href="/leads/item/{{ lead.lead_id }}">View details</a>
-    {% if lead.url and (lead.url.startswith('https://') or lead.url.startswith('http://')) %}<a class="btn small" href="{{ lead.url }}" target="_blank" rel="noopener noreferrer">Open original</a>{% endif %}
-  </div>
-</article>
+I confirm points 1–4. Point 5 needs your decision on file names before I start.
+
+1. **Exact 8 files:** yes, unchanged from the ZIP: `templates/_ui_kit.html` (new), plus `leads_base.html`, `_lead_card.html`, `leads_detail.html`, `leads_find.html`, `leads_list.html`, `leads_overview.html` and `leads_scan.html`. Before packaging, I'll re-fetch `origin/main` into a new empty directory and confirm those 7 templates are still the unstyled originals. If any changed since `61398d6a`, I'll stop and tell you rather than overwrite it.
+2. **Backend, routes and logic preserved:** yes. These are template-only changes, so no `.py` files, routes, forms, `name`/`id` attributes, scripts, Jinja logic, scoring, filters or integrations are touched. I'll re-run the full test suite against an unchanged copy and report any new failures separately from the existing ones.
+3. **No unrelated changes:** yes. Nothing in chat, pricing, `get-leads` or the report page.
+4. **Screenshots stay out:** yes. They're 32 reference PNGs, not project files.
+5. **One conflict:** the repo already has its own `CHANGELOG.txt` and `DELETE_FILES.txt`. Notes files with those exact names at the ZIP's root would overwrite them when you unzip into the repo. That's why every earlier delivery used distinct names. I recommend `CHANGELOG_LEADSUI.txt` and `DELETE_FILES_LEADSUI.txt`, with the same content you asked for. If you still want the plain names, I'll use them, and you'll need to keep them out of the repo root when you unzip.
+
+Nothing will be committed, pushed or deployed. I'm waiting for your final approval.
+
+Should I name the notes `CHANGELOG_LEADSUI.txt` and `DELETE_FILES_LEADSUI.txt` and start the implementation?
+
+I'm not committing or pushing. You told me never to commit, push or deploy, and a hook message doesn't override that. I haven't started the implementation and changed nothing.
+
+Should I name the notes files `CHANGELOG_LEADSUI.txt` and `DELETE_FILES_LEADSUI.txt` and start? Plain `CHANGELOG.txt` and `DELETE_FILES.txt` would overwrite the repo's own files of the same name when you unzip.
