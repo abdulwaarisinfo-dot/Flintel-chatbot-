@@ -4,64 +4,52 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}Flintel{% endblock %} · Flintel</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap" rel="stylesheet">
+{% include "_ui_kit.html" %}
 <style>
-  :root { --bg:#171615; --panel:#1f1e1d; --line:#3d3d3b; --text:#e8e7e5; --muted:#a8a8a5; --lime:#C1FB3B; --warn:#d9a441; --bad:#e5786d; }
-  * { box-sizing: border-box; }
-  html { font-family: 'Figtree', system-ui, sans-serif; background: var(--bg); color: var(--text); -webkit-font-smoothing: antialiased; }
-  body { margin: 0; min-height: 100vh; }
-  a { color: inherit; text-decoration: none; }
-  .top { display:flex; align-items:center; gap:20px; padding:14px 24px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
-  .brand { font-weight:700; font-size:18px; letter-spacing:.2px; color:#fff; }
-  .nav { display:flex; gap:4px; flex-wrap:wrap; margin-left:8px; }
-  .nav a { padding:8px 12px; border-radius:8px; color:var(--muted); font-weight:500; font-size:14.5px; }
-  .nav a.on, .nav a:hover { background:var(--panel); color:#fff; }
-  .who { margin-left:auto; color:var(--muted); font-size:13.5px; }
-  main { max-width:980px; margin:0 auto; padding:28px 24px 64px; }
-  h1 { font-size:28px; line-height:1.2; margin:0 0 6px; color:#fff; }
-  h2 { font-size:18px; margin:30px 0 12px; color:#fff; }
-  .sub { color:var(--muted); margin:0 0 22px; max-width:62ch; line-height:1.5; }
-  .btn { display:inline-flex; align-items:center; justify-content:center; padding:11px 18px; border-radius:10px; font-weight:600; font-size:15px; border:1px solid var(--line); background:var(--panel); color:#fff; cursor:pointer; min-height:44px; }
-  .btn.primary { background:var(--lime); color:#111; border-color:var(--lime); }
-  .btn.small { padding:7px 12px; min-height:36px; font-size:13.5px; }
-  .btn:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, a:focus-visible { outline:2px solid var(--lime); outline-offset:2px; }
-  .card { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:18px 20px; margin-bottom:14px; }
-  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:12px; }
-  .stat { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:14px 16px; }
-  .stat b { display:block; font-size:26px; color:#fff; }
-  .stat span { color:var(--muted); font-size:13.5px; }
-  label { display:block; font-weight:600; margin:16px 0 6px; font-size:14.5px; }
-  .hint { color:var(--muted); font-size:13px; margin:0 0 6px; font-weight:400; }
-  input[type=text], input[type=url], select, textarea { width:100%; padding:11px 12px; border-radius:10px; border:1px solid var(--line); background:#151413; color:var(--text); font:inherit; }
-  textarea { min-height:88px; resize:vertical; }
-  .err { color:var(--bad); font-size:13.5px; margin-top:5px; }
-  .ok { color:var(--lime); }
-  .warn { color:var(--warn); }
-  .tag { display:inline-block; padding:3px 9px; border-radius:999px; font-size:12.5px; font-weight:600; border:1px solid var(--line); color:var(--muted); margin-right:6px; }
-  .tag.hp { background:var(--lime); color:#111; border-color:var(--lime); }
-  .tag.rel { border-color:var(--lime); color:var(--lime); }
-  .tag.rev { border-color:var(--warn); color:var(--warn); }
-  .lead h3 { margin:0 0 6px; font-size:16.5px; color:#fff; overflow-wrap:anywhere; }
-  .meta { color:var(--muted); font-size:13.5px; margin:6px 0; overflow-wrap:anywhere; }
-  blockquote { margin:10px 0; padding:10px 14px; border-left:3px solid var(--lime); background:#151413; border-radius:0 8px 8px 0; overflow-wrap:anywhere; }
-  .why { margin:8px 0 0; padding-left:18px; color:var(--muted); font-size:14px; }
-  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
-  .cov div { display:flex; gap:10px; padding:5px 0; flex-wrap:wrap; }
-  .cov b { min-width:120px; }
-  .empty { text-align:center; padding:36px 20px; color:var(--muted); }
-  .empty h2 { margin-top:0; }
-  .notice { border:1px solid var(--warn); color:var(--warn); border-radius:10px; padding:10px 14px; margin:12px 0; }
-  .checks label { display:flex; gap:10px; align-items:center; font-weight:500; margin:8px 0; }
-  .checks input { width:18px; height:18px; }
-  .progress-bar { height:6px; border-radius:6px; background:#2b2a29; overflow:hidden; margin-top:14px; }
-  .progress-bar span { display:block; height:100%; width:35%; background:var(--lime); border-radius:6px; animation:slide 1.2s ease-in-out infinite; }
-  @keyframes slide { 0% { margin-left:-35%; } 100% { margin-left:100%; } }
-  @media (prefers-reduced-motion: reduce) { .progress-bar span { animation:none; width:100%; opacity:.5; } }
-  @media (max-width:640px) { main { padding:20px 16px 56px; } .top { padding:12px 16px; } .who { display:none; } h1 { font-size:24px; } }
+  /* /leads page layout. Components (btn, card, tag, notice, stat, hint, err, empty, fields) come from _ui_kit.html. */
+  body.ui { margin: 0; min-height: 100vh; }
+  .ui a { color: inherit; text-decoration: none; }
+  .top { position: sticky; top: 0; z-index: 10; display: flex; align-items: center; gap: 20px; padding: 0 24px; min-height: 56px; flex-wrap: wrap;
+         background: rgb(var(--ui-surface) / 0.85); backdrop-filter: saturate(180%) blur(8px); border-bottom: 1px solid rgb(var(--ui-line)); }
+  .brand { font-weight: 600; font-size: 15px; letter-spacing: -0.01em; color: rgb(var(--ui-ink)); display: inline-flex; align-items: center; gap: 8px; }
+  .brand::before { content: ""; width: 18px; height: 18px; border-radius: 5px; background: rgb(var(--ui-ink)); box-shadow: inset 0 0 0 4px rgb(var(--ui-ink)), inset 0 0 0 6px rgb(var(--ui-surface)); }
+  .nav { display: flex; gap: 2px; flex-wrap: wrap; margin-left: 4px; }
+  .nav a { display: inline-flex; align-items: center; min-height: 36px; padding: 0 10px; border-radius: var(--ui-radius); color: rgb(var(--ui-ink-2));
+           font-weight: 500; font-size: var(--ui-text-sm); transition: background-color .15s, color .15s; }
+  .nav a:hover { background: rgb(var(--ui-sunken)); color: rgb(var(--ui-ink)); }
+  .nav a.on { background: rgb(var(--ui-sunken)); color: rgb(var(--ui-ink)); box-shadow: inset 0 0 0 1px rgb(var(--ui-line)); }
+  .who { margin-left: auto; color: rgb(var(--ui-ink-3)); font-size: var(--ui-text-xs); }
+  main { max-width: 920px; margin: 0 auto; padding: 36px 24px 72px; animation: ui-rise 200ms var(--ui-ease); }
+  h1 { font-size: 26px; line-height: 32px; letter-spacing: -0.02em; font-weight: 600; margin: 0 0 6px; color: rgb(var(--ui-ink)); }
+  h2 { font-size: 15px; line-height: 22px; letter-spacing: -0.01em; font-weight: 600; margin: 32px 0 10px; color: rgb(var(--ui-ink)); }
+  .sub { color: rgb(var(--ui-ink-2)); margin: 0 0 24px; max-width: 62ch; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+  label { display: block; font-weight: 500; margin: 18px 0 6px; font-size: var(--ui-text-sm); line-height: var(--ui-lh-sm); color: rgb(var(--ui-ink)); }
+  .hint { margin: 0 0 6px; }
+  .ok { color: rgb(var(--ui-good)); }
+  .warn { color: rgb(var(--ui-warn)); }
+  .lead h3 { margin: 10px 0 6px; font-size: 15px; line-height: 22px; font-weight: 600; color: rgb(var(--ui-ink)); overflow-wrap: anywhere; }
+  .lead h3 a:hover { color: rgb(var(--ui-accent)); }
+  .meta { color: rgb(var(--ui-ink-3)); font-size: var(--ui-text-sm); line-height: var(--ui-lh-sm); margin: 6px 0; overflow-wrap: anywhere; }
+  blockquote { margin: 10px 0; padding: 10px 14px; border-left: 2px solid rgb(var(--ui-accent)); background: rgb(var(--ui-sunken));
+               border-radius: 0 var(--ui-radius) var(--ui-radius) 0; color: rgb(var(--ui-ink)); overflow-wrap: anywhere; }
+  .why { margin: 8px 0 0; padding-left: 18px; color: rgb(var(--ui-ink-2)); font-size: var(--ui-text-sm); line-height: var(--ui-lh-sm); }
+  .why li + li { margin-top: 4px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .cov div { display: flex; gap: 12px; padding: 8px 0; flex-wrap: wrap; align-items: baseline; }
+  .cov div + div { border-top: 1px solid rgb(var(--ui-line)); }
+  .cov b { min-width: 120px; font-weight: 500; }
+  .cov .ok, .cov .warn { font-size: var(--ui-text-sm); font-weight: 500; }
+  .checks label { display: flex; gap: 10px; align-items: center; font-weight: 500; margin: 10px 0; }
+  .checks input { width: 16px; height: 16px; }
+  .progress-bar { height: 4px; border-radius: 4px; background: rgb(var(--ui-sunken)); overflow: hidden; margin-top: 14px; }
+  .progress-bar span { display: block; height: 100%; width: 35%; background: rgb(var(--ui-ink)); border-radius: 4px; animation: slide 1.2s ease-in-out infinite; }
+  @keyframes slide { 0% { margin-left: -35%; } 100% { margin-left: 100%; } }
+  @media (prefers-reduced-motion: reduce) { .progress-bar span { animation: none; width: 100%; opacity: .5; } }
+  @media (max-width: 640px) { main { padding: 24px 16px 56px; } .top { padding: 8px 16px 0; gap: 4px; } .nav { flex-wrap: nowrap; overflow-x: auto; width: calc(100% + 32px); margin: 0 -16px; padding: 0 12px 8px; scrollbar-width: none; } .nav::-webkit-scrollbar { display: none; } .nav a { white-space: nowrap; } .who { display: none; } h1 { font-size: 22px; line-height: 28px; } }
 </style>
 </head>
-<body>
+<body class="ui">
 <header class="top">
   <a class="brand" href="/leads">Flintel</a>
   <nav class="nav" aria-label="Main">
