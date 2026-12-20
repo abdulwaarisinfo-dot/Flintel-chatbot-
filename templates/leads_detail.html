@@ -8,7 +8,7 @@
   <span class="tag">{{ INTENT.get(lead.intent, lead.intent|replace('_',' ')|capitalize) }}</span>
   <span class="tag">{{ lead.status|replace('_',' ')|capitalize }}</span></div>
 <p class="meta">{{ {'reddit':'Reddit','hackernews':'Hacker News'}.get(lead.platform, lead.platform or 'Unknown source') }}{% if lead.community %} · {{ 'r/' if lead.platform == 'reddit' }}{{ lead.community }}{% endif %} · {{ lead.author if lead.author else 'Author unknown' }} · {{ lead.published_at[:10] if lead.published_at else 'No verified date' }} · retrieved {{ lead.retrieved_at[:10] }}</p>
-<div class="row">{% if lead.url and (lead.url.startswith('https://') or lead.url.startswith('http://')) %}<a class="btn primary" href="{{ lead.url }}" target="_blank" rel="noopener noreferrer">Open original conversation</a>{% endif %}</div>
+<div class="row">{% if lead.url and (lead.url.startswith('https://') or lead.url.startswith('http://')) %}<a class="btn primary" href="{{ lead.url }}" target="_blank" rel="noopener noreferrer"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>Open original conversation</a>{% endif %}</div>
 
 <h2>What they said</h2>
 <div class="card">
