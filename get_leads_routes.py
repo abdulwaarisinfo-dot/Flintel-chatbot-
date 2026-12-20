@@ -15,6 +15,8 @@ from fastapi import APIRouter, Query, Request
 from fastapi.responses import RedirectResponse
 
 import business_profile
+import config
+import post_login
 import funnel
 import guest_report
 import report_job
@@ -36,7 +38,8 @@ SIGNUP_NEXT = {"get-leads": "/get-leads"}  # (GET-LEADS AUTH) ?from= values -> f
 def _context(request: Request, *, form_id: str = "", value: str = "", error: str = "", describe_value: str = "", describe_location: str = "",
              describe_error: str = "") -> dict:
     base = _site_base_url(request)
-    return {"canonical_url": base + "/get-leads", "og_image_url": base + "/og-card.png",
+    # (ROOT LANDING) with the switch on the same page is served at "/", so /get-leads names "/" as the canonical address (one URL for search engines)
+    return {"canonical_url": base + ("/" if getattr(config, "ROOT_LANDING_ENABLED", False) else "/get-leads"), "og_image_url": base + "/og-card.png",
             "form_id": form_id, "form_value": value, "form_error": error,
             # "No website? Describe your business" exists only while guest reports are on (the page is byte-identical with them off)
             "describe_enabled": guest_report.active(), "describe_value": describe_value, "describe_location": describe_location,
@@ -51,6 +54,16 @@ def get_leads_page(request: Request):
     visitor's session cookie and serve it to another."""
     headers = _PRIVATE_PAGE if SESSION_COOKIE in request.cookies else _SEO_CACHE
     return templates.TemplateResponse(request, "get-leads.html", _context(request), headers=headers)
+
+
+def root_landing_response(request: Request):
+    """(ROOT LANDING) The landing page rendered at "/" for a signed-out visitor (routes.home decides when). Same template and context as /get-leads,
+    plus the home page's verification meta and Organization JSON-LD; canonical and og:url are "/". Never shared-cacheable: "/" shows the chat home
+    to signed-in users, so no Cache-Control is set here and index.add_no_cache_headers sends no-store."""
+    from routes import _seo_context
+    seo = _seo_context(request)
+    ctx = dict(_context(request), canonical_url=seo["canonical_url"], google_site_verification=seo["google_site_verification"], org_jsonld=seo["org_jsonld"])
+    return templates.TemplateResponse(request, "get-leads.html", ctx)
 
 
 @router.post("/get-leads/start", include_in_schema=False)
@@ -215,7 +228,13 @@ def get_leads_signup(request: Request, from_: str = Query(None, alias="from")):
     if not guest_report.active():
         return RedirectResponse("/get-leads", status_code=303)
     try:
-        request.session["post_login_next"] = SIGNUP_NEXT.get(from_ or "", "/onboarding")
+        if from_ in SIGNUP_NEXT:
+            # (ROOT LANDING) switch on: nothing is remembered, so sign-in ends on "/" (the chat home for a signed-in user). Switch off: back to /get-leads,
+            # but never over a destination already saved (a /leads page, a report claim, /onboarding).
+            if not getattr(config, "ROOT_LANDING_ENABLED", False) and not post_login.safe_next(request.session.get("post_login_next")):
+                request.session["post_login_next"] = SIGNUP_NEXT[from_]
+        else:
+            request.session["post_login_next"] = "/onboarding"
     except Exception:
         pass
     return templates.TemplateResponse(request, "guest_signup.html", {"signin_entry": from_ in SIGNUP_NEXT}, headers={"Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow"})
