@@ -103,6 +103,18 @@ def monitoring(doc: dict, now) -> dict:
     return {"when": when}
 
 
+INCOMPLETE_COVERAGE = ("partial", "unavailable")
+INCOMPLETE_SOURCE_STATES = ("failed", "partial")         # lead_engine maps a source that timed out to "failed"
+
+
+def search_incomplete(counts) -> bool:
+    """True when part of the search did not finish: the scan's coverage_status is partial/unavailable, or a source failed or timed out."""
+    counts = counts if isinstance(counts, dict) else {}
+    if counts.get("coverage_status") in INCOMPLETE_COVERAGE:
+        return True
+    return any(isinstance(s, dict) and s.get("state") in INCOMPLETE_SOURCE_STATES for s in (counts.get("sources") or []))
+
+
 def build_view(doc: dict, now=None) -> dict:
     """state: progress | done | few | failed | expired. `few` = finished with fewer than FREE_LEADS qualified leads (never padded)."""
     from report_routes import STAGE_LABELS, FAILURE_MESSAGES, GENERIC_FAILURE   # one source of truth for the wording
@@ -120,4 +132,5 @@ def build_view(doc: dict, now=None) -> dict:
     total = len([l for l in (doc.get("leads") or []) if isinstance(l, dict)])      # the stored list IS the guard-passed list
     return {"report_id": doc.get("report_id"), "state": "done" if total >= guest_report.free_leads() else "few", "domain": domain, "total": total, "leads": shown,
             "locked": max(0, total - len(shown)), "understanding": understanding(doc), "sources": sources(), "monitoring": monitoring(doc, now),
-            "description": _t(doc.get("description"), 200) if doc.get("kind") == "description" else ""}
+            "description": _t(doc.get("description"), 200) if doc.get("kind") == "description" else "",
+            "coverage_status": (doc.get("counts") or {}).get("coverage_status"), "incomplete": search_incomplete(doc.get("counts"))}
