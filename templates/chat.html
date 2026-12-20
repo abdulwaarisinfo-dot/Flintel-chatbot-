@@ -1659,7 +1659,7 @@
         <span>View plans</span>
       </a>
     </div>
-    <a class="signin-btn" href="/">
+    <a class="signin-btn" href="{{ chat_home_url() if chat_home_url is defined else '/' }}">
       <span class="signin-left">
         <span class="signin-avatar">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="8" r="4" stroke="white" stroke-width="1.5"/><path d="M4 20c0-4 3.5-6 8-6s8 2 8 6" stroke="white" stroke-width="1.5" stroke-linecap="round"/></svg>
@@ -2075,7 +2075,7 @@
     if (closeBtn) closeBtn.addEventListener('click', dismissWelcome);
 
     const appleBtn = document.getElementById('welcome-apple-btn');
-    if (appleBtn) appleBtn.addEventListener('click', () => { window.location.href = '/'; });
+    if (appleBtn) appleBtn.addEventListener('click', () => { window.location.href = '{{ chat_home_url() if chat_home_url is defined else '/' }}'; });
 
     const continueBtn = document.getElementById('welcome-continue-btn');
     const emailInput = document.getElementById('welcome-email-input');
@@ -2410,7 +2410,7 @@
         credentials: 'same-origin',
       }).then((response) => {
         if (response.ok) {
-          navigateTo('/', { method: 'GET' });
+          navigateTo('{{ chat_home_url() if chat_home_url is defined else '/' }}', { method: 'GET' });
         } else {
           throw new Error(`Delete failed: ${response.status}`);
         }
