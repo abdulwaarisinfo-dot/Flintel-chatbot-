@@ -227,6 +227,7 @@ __all__ = [
     "FLINTEL_ENV",
     "TRENDING_KEYWORDS_ENABLED",
     "SESSION_COOKIE_SECURE",
+    "ROOT_LANDING_ENABLED",
     "TRUSTED_HOSTS",
     "ORIGIN_CHECK_ENABLED",
     "LOGIN_RATE_LIMIT_ENABLED",
@@ -1208,6 +1209,9 @@ def _parse_trending_enabled(raw, env):
 # Mark the SESSION cookie Secure (sent only over HTTPS). Off by default so existing deployments are unchanged; the staging preflight requires it, and any
 # HTTPS deployment should set it. (The guest-identity cookie already sets Secure adaptively when the visitor arrives over HTTPS.)
 SESSION_COOKIE_SECURE = os.getenv("SESSION_COOKIE_SECURE", "false").strip().lower() in ("1", "true", "yes", "on")
+# (ROOT LANDING) KILL SWITCH, OFF by default. On: a signed-out visitor at "/" sees the /get-leads landing page (only while guest reports are active);
+# the chat home's "back to chat" redirects and links go to /chat. Off: "/" and every redirect and link are exactly as before.
+ROOT_LANDING_ENABLED = os.getenv("ROOT_LANDING_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
 # Host-header and cross-origin hardening, TRUSTED_HOSTS is unset by default; ORIGIN_CHECK_ENABLED is ON by default (the staging preflight requires both):
 #   TRUSTED_HOSTS        comma list of hostnames this app answers to; any other Host header gets 400 (Starlette TrustedHostMiddleware). This also stops a
 #                        hostile Host header from steering the Google OAuth redirect_uri, the billing return URL and every request.url-derived value.
