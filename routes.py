@@ -4071,13 +4071,15 @@ def _oauth_redirect_uri(request: Request) -> str:
 
 
 @app.get("/auth/google/login")
-async def google_login(request: Request, resume: str = None):
+async def google_login(request: Request, resume: str = None, choose: str = None):
     # (GUEST GATE) remembered in the signed session across the Google round trip; honoured only if the
     # server-side gate record says this guest really used the allowance
     if resume == "1":
         request.session["guest_resume"] = True
     else:
         request.session.pop("guest_resume", None)
+    if choose == "1":       # (GET-LEADS AUTH) only the /get-leads sign-up page asks Google to show its account chooser; every other button is unchanged
+        return await oauth.google.authorize_redirect(request, _oauth_redirect_uri(request), prompt="select_account")
     return await oauth.google.authorize_redirect(request, _oauth_redirect_uri(request))
 
 
@@ -4446,6 +4448,18 @@ def api_health_ready():
     if reasons:
         body["reasons"] = reasons
     return JSONResponse(body)
+
+
+@app.get("/api/me/status")
+def api_me_status(request: Request):
+    """(GET-LEADS AUTH) Read-only sign-in state for the static /get-leads page: {"signed_in": false} or {"signed_in": true, "name": ...}.
+    Reads the signed session and the user record only; no credits, no guest hand-over, no writes. Never cached."""
+    from fastapi.responses import JSONResponse
+    user = get_current_user(request)
+    body = {"signed_in": False}
+    if user and user.get("email"):
+        body = {"signed_in": True, "name": user.get("name") or user["email"]}
+    return JSONResponse(body, headers={"Cache-Control": "no-store", "X-Robots-Tag": "noindex"})
 
 
 @app.get("/api/me/usage")
