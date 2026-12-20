@@ -1,0 +1,36 @@
+ROOT LANDING SWAP BEHIND A KILL SWITCH. Base: origin/main c544b5c3.
+Not committed, pushed or deployed. ROOT_LANDING_ENABLED is OFF by default.
+
+SWITCH
+  config.py               ROOT_LANDING_ENABLED (env, default false; true/1/yes/on enable it). Added to __all__.
+  .env.example            commented entry.
+  FLINTEL_ENV_REFERENCE.md row added.
+
+BEHAVIOUR WITH THE SWITCH ON
+  GET /       signed out AND guest reports active -> templates/get-leads.html, canonical + og:url = SITE/,
+              Google verification meta + Organization JSON-LD, Cache-Control no-store.
+              Otherwise (signed in, or guest reports off) -> the chat home, as today.
+  GET /chat   NEW, exists with the switch on or off: the chat home with X-Robots-Tag: noindex and NO canonical
+              (index.html's existing {% if canonical_url %} block drops canonical/og/JSON-LD).
+  chat_home_url()  "/chat" when on, "/" when off, read per call; Jinja global too. Used at the 12 redirect sites
+              (routes.py: _save_plain_reply_and_redirect, _credit_decision_response, 4 in search, new_chat,
+              view_chat missing, delete_chat, 3 signup error paths) and 4 template sites (index.html 5269,
+              chat.html 1662/2078/2413). The template sites use
+              "chat_home_url() if chat_home_url is defined else '/'" because several existing tests render
+              these templates with their own Jinja environment (see test notes).
+  /get-leads  canonical becomes SITE/ with the switch on.
+  /get-leads/signup?from=get-leads   on: stores NO post_login_next (sign-in ends on / = chat home).
+              off: as today (-> /get-leads), but never overwrites an already-saved safe destination
+              (/leads..., claim, onboarding).
+UNCHANGED: _post_auth_target default "/", safe_next allowlist, claim, /onboarding, _need_login, logout, all
+           scoring/collectors/DB/AI/report/credits/quota code.
+
+KNOWN BEHAVIOUR CHANGE WITH THE SWITCH ON: signed-out "/" is the static landing page and issues NO guest
+identity cookie (the chat home at /chat still does).
+
+TESTS ADDED: tests/test_root_landing.py, tests/test_root_landing_search_sites.py (47 tests).
+Mutation check: 28 mutations, 27 caught. The one survivor (dropping canonical_url from
+root_landing_response's context) is equivalent: _context already yields SITE/ when the switch is on.
+
+UNTESTABLE HERE (UNKNOWN): real Google OAuth, real LLM answers, Cloudflare caching/headers, Render proxy
+headers, Secure cookies over HTTPS, real Resend email.
