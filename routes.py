@@ -468,7 +468,7 @@ def _save_plain_reply_and_redirect(chat_id: str, owner_key: str, query: str, ans
         redirect_chat_id = chat_id
     except Exception as exc:
         log.warning(f"Saving reply failed for query={query!r}: {exc}")
-    return RedirectResponse(url=f"/chat/{redirect_chat_id}" if redirect_chat_id else "/", status_code=303)
+    return RedirectResponse(url=f"/chat/{redirect_chat_id}" if redirect_chat_id else chat_home_url(), status_code=303)
 
 
 OPTION_A_DISABLED_REPLY = ("Drafting outreach notes from the earlier results isn't available in this version, so I haven't "
@@ -860,7 +860,7 @@ def _credit_decision_response(request, decision, query, owner_key=None, cleanup_
     reuse the existing 200 state-card (busy-decline) path."""
     kind = decision.kind
     if kind in ("done", "redirect"):
-        return RedirectResponse(url=f"/chat/{decision.chat_id}" if decision.chat_id else "/", status_code=303)
+        return RedirectResponse(url=f"/chat/{decision.chat_id}" if decision.chat_id else chat_home_url(), status_code=303)
     if kind in ("exhausted", "unavailable") and decision.cleanup_ok and cleanup_chat:
         _delete_empty_chat(owner_key, cleanup_chat, request)
     status_code, headers, denial = 200, {}, None
@@ -1100,6 +1100,15 @@ templates.env.globals["live_links_for"] = reddit_live.render_links      # (LIVE 
 templates.env.globals["home_greeting"] = _tpl_home_greeting
 
 
+def chat_home_url() -> str:
+    """(ROOT LANDING) Where "back to the chat home" goes: "/chat" while config.ROOT_LANDING_ENABLED is on (then "/" is the landing page for signed-out
+    visitors), "/" when it is off (exactly as before). Read on every call, never cached at import."""
+    return "/chat" if getattr(config, "ROOT_LANDING_ENABLED", False) else "/"
+
+
+templates.env.globals["chat_home_url"] = chat_home_url
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # ROUTES — SEARCH / CHAT
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1135,6 +1144,26 @@ def home(request: Request):
         if _safe:
             return RedirectResponse(_safe, status_code=303)
 
+    # (ROOT LANDING) Switch on, guest reports active, signed out: the /get-leads landing page, rendered here (no redirect; the address stays "/").
+    if getattr(config, "ROOT_LANDING_ENABLED", False) and get_current_user(request) is None:
+        import guest_report
+        if guest_report.active():
+            import get_leads_routes
+            return get_leads_routes.root_landing_response(request)
+    return _render_chat_home(request)
+
+
+@app.get("/chat")
+def chat_home(request: Request):
+    """(ROOT LANDING) The chat home at its own address, whatever ROOT_LANDING_ENABLED says: exactly what "/" renders for the chat home, never indexed
+    (X-Robots-Tag: noindex) and without a canonical tag."""
+    response = _render_chat_home(request, canonical=False)
+    response.headers["X-Robots-Tag"] = "noindex"
+    return response
+
+
+def _render_chat_home(request: Request, canonical: bool = True):
+    """(ROOT LANDING) Today's chat home, shared by "/" and /chat. Unchanged from home(); `canonical=False` (only /chat) leaves out the SEO block."""
     # (STALE-SESSION FIX) Mirrors new_chat()'s own
     # request.session.pop("active_chat_id", None) — visiting the bare
     # home URL must be a genuinely fresh start in BOTH senses: the
@@ -1168,7 +1197,7 @@ def home(request: Request):
             "chat": None,
             "pending_stream_topic_key": None,
             "guest_gate_state": guest_gate.auth_required_for(owner_key),   # (GUEST GATE) informational only
-            **_seo_context(request),
+            **(_seo_context(request) if canonical else dict(_seo_context(request), canonical_url="")),
         },
     )
 
@@ -1910,7 +1939,7 @@ def search(
 
                     if redirect_chat_id:
                         return RedirectResponse(url=f"/chat/{redirect_chat_id}", status_code=303)
-                    return RedirectResponse(url="/", status_code=303)
+                    return RedirectResponse(url=chat_home_url(), status_code=303)
                 # else: evidence fetch failed — fall through to the EXISTING
                 # clarify/chat fallback-reply behavior below exactly as it
                 # works today (do not introduce a new failure mode).
@@ -1984,7 +2013,7 @@ def search(
 
             if redirect_chat_id:
                 return RedirectResponse(url=f"/chat/{redirect_chat_id}", status_code=303)
-            return RedirectResponse(url="/", status_code=303)
+            return RedirectResponse(url=chat_home_url(), status_code=303)
 
         # ── SEARCH-TYPE MESSAGE: everything below is the v1-v7 pipeline,   ──
         # ── UNCHANGED except for WHERE `keywords` comes from and the new   ──
@@ -2259,7 +2288,7 @@ def search(
 
                     if redirect_chat_id:
                         return RedirectResponse(url=f"/chat/{redirect_chat_id}", status_code=303)
-                    return RedirectResponse(url="/", status_code=303)
+                    return RedirectResponse(url=chat_home_url(), status_code=303)
 
         # (URL+PROMPT MERGE) BEHAVIOR 2 (URL + generic ask, no separately-named
         # topic) mein website-derived keywords ne router ki prompt-based keywords
@@ -2515,7 +2544,7 @@ def search(
         # conversation you're in, instead of bouncing back to the home screen.
         if redirect_chat_id:
             return RedirectResponse(url=f"/chat/{redirect_chat_id}", status_code=303)
-        return RedirectResponse(url="/", status_code=303)
+        return RedirectResponse(url=chat_home_url(), status_code=303)
     finally:
         if busy_key:
             _finish_search_submission(request, busy_owner_key, busy_key)
@@ -2560,7 +2589,7 @@ def new_chat(request: Request, title: str = Form(None)):
     it, but it is no longer used for anything, since no chat is created
     here to title."""
     request.session.pop("active_chat_id", None)
-    return RedirectResponse(url="/", status_code=303)
+    return RedirectResponse(url=chat_home_url(), status_code=303)
 
 
 # (GUEST GATE) the only sign-in error codes a redirect may carry back to a conversation page
@@ -2601,7 +2630,7 @@ def view_chat(request: Request, chat_id: str, background_tasks: BackgroundTasks,
     owner_key, _owner_type = get_owner(request)
     chat = get_chat_session(chat_id, owner_key)
     if not chat:
-        return RedirectResponse(url="/", status_code=303)
+        return RedirectResponse(url=chat_home_url(), status_code=303)
 
     request.session["active_chat_id"] = chat_id
 
@@ -3969,7 +3998,7 @@ def delete_chat(request: Request, chat_id: str):
     if deleted and request.session.get("active_chat_id") == chat_id:
         request.session.pop("active_chat_id", None)
 
-    return RedirectResponse(url="/", status_code=303)
+    return RedirectResponse(url=chat_home_url(), status_code=303)
 
 
 @app.post("/chat/{chat_id}/message-feedback")
@@ -4326,17 +4355,17 @@ def signup(
             if _wants_json(request):
                 return _already_registered()
             request.session.pop("signup_verified", None)
-            return RedirectResponse(url="/", status_code=303)
+            return RedirectResponse(url=chat_home_url(), status_code=303)
         # any OTHER unique index (e.g. google_id) is a server fault, never "you already have an account"
         log.error(f"Email signup failed on a unique index other than email (keyPattern={_kp}); no account was created")
         if _wants_json(request):
             return _auth_json({"ok": False, "error": "We couldn't create your account right now. Please try again in a moment."}, 500)
-        return RedirectResponse(url="/", status_code=303)
+        return RedirectResponse(url=chat_home_url(), status_code=303)
     except Exception as exc:
         log.error(f"Email signup could not create the account ({type(exc).__name__}): {exc}")
         if _wants_json(request):
             return _auth_json({"ok": False, "error": "We couldn't create your account right now. Please try again in a moment."}, 500)
-        return RedirectResponse(url="/", status_code=303)
+        return RedirectResponse(url=chat_home_url(), status_code=303)
     request.session.pop("signup_verified", None)              # single use
     guest_gate.handover_to_account(anon_id, email_norm)      # (GUEST CREDITS) a NEW account: the guest's usage reduces its first free grant, once
     _log_user_in(request, user_doc)
