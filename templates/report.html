@@ -116,10 +116,10 @@
   <div class="cta"><a class="btn btn-primary" href="/get-leads">Start a new report</a></div>
 
 {% else %}
-  <h1>{% if v.state == 'done' %}We found {{ v.total }} lead{{ '' if v.total == 1 else 's' }} for you{% elif v.total == 0 %}We found no qualified leads this time{% else %}We found {{ v.total }} qualified lead{{ '' if v.total == 1 else 's' }}{% endif %}</h1>
+  <h1>{% if v.state == 'done' %}We found {{ v.total }} lead{{ '' if v.total == 1 else 's' }} for you{% elif v.total == 0 %}We found 0 qualified leads this time{% else %}We found {{ v.total }} qualified lead{{ '' if v.total == 1 else 's' }}{% endif %}</h1>
   <p class="muted">Each lead is a public post with an exact quote, a recent date and a clear buying signal. No leads are guaranteed.</p>
   {% if v.monitoring %}<p class="muted" id="monitoring-note" role="status">Still gathering conversations for your business. Next check {{ v.monitoring.when }}. A check may find nothing new.</p>{% endif %}
-  {% if v.state == 'few' %}<div class="card" role="status"><p><strong>That is fewer than 3, so we are not padding the list.</strong> {% if v.understanding.basic %}We could only form a basic understanding of the business, which limits what we can match. {% endif %}A free account lets you check what we understood and run a fresh search.</p></div>{% endif %}
+  {% if v.state == 'few' %}<div class="card" role="status"><p>{% if v.total > 0 %}<strong>That is fewer than 3, so we are not padding the list.</strong> {% endif %}{% if v.incomplete %}<strong id="incomplete-note">Part of the search did not finish, so this is not a sign of zero demand.</strong> {% endif %}{% if v.understanding.basic %}We could only form a basic understanding of the business, which limits what we can match. {% endif %}A free account lets you check what we understood and run a fresh search.</p>{% if v.total == 0 %}<p><a class="btn" id="try-another" href="/get-leads">Try another website</a></p>{% endif %}</div>{% endif %}
 
   <section class="block" aria-labelledby="h-understood"><h2 id="h-understood">Here's what we understood about you</h2>
     <div class="card">
