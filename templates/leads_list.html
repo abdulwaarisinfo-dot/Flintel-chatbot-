@@ -9,5 +9,5 @@
 </div>
 {% include "_lead_help.html" %}
 {% if leads %}{% for lead in leads %}{% include "_lead_card.html" %}{% endfor %}
-{% else %}<div class="card empty"><h2>{{ 'No leads yet' if not status else 'No leads with this status' }}</h2><p>{{ 'Run a scan to find possible leads.' if not status else 'Leads you mark this way appear here.' }}</p><a class="btn primary" href="/leads/find">Find Leads</a></div>{% endif %}
+{% else %}<div class="card empty"><div class="ui-empty-icon"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg></div><h2>{{ 'No leads yet' if not status else 'No leads with this status' }}</h2><p>{{ 'Run a scan to find possible leads.' if not status else 'Leads you mark this way appear here.' }}</p><a class="btn primary" href="/leads/find">Find Leads</a></div>{% endif %}
 {% endblock %}
