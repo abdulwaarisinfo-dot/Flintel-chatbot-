@@ -1,0 +1,44 @@
+CHANGELOG_LEADSUI - /leads pages restyled with the Leadscope design kit, ported to plain CSS. Appearance only.
+Base: origin/main f4f8eb2b. Not committed, pushed or deployed.
+(Notes use distinct names so they cannot overwrite the repo's own CHANGELOG.txt / DELETE_FILES.txt.)
+
+FILES
+ A templates/_ui_kit.html      shared kit stylesheet (Jinja include: Geist font link + one <style>), reusable by later pages
+ M templates/leads_base.html   includes the kit, class="ui" on <body>, its page-layout CSS rewritten on kit tokens (dark -> light)
+ M templates/leads_overview.html, leads_find.html, leads_scan.html, leads_list.html   inline SVG icon in empty states
+ M templates/leads_detail.html, _lead_card.html   inline external-link icon in "Open original" links
+ leads_profile.html: unchanged (it gets the new look from leads_base). _lead_card.html / _lead_help.html are used only by the /leads pages.
+ NOT touched: chat.html, index.html, pricing.html, any .py, routes, forms, name/id attributes, handlers, scripts, Jinja logic.
+
+HOW IT WORKS
+ - No static-file route exists and routes were off-limits, so the "one shared stylesheet" is a Jinja partial included in <head>.
+ - Every kit rule is scoped to body.ui: including _ui_kit.html on a page without that class changes nothing.
+ - Tokens as CSS custom properties (--ui-*): kit colours (RGB triplets), Geist Sans/Mono, font sizes 2xs/xs/sm/base, radii 8/12/16,
+   shadows card/pop/drawer, the kit's four animations (fadeIn, slideIn, rise, shimmer). Fonts from Google Fonts with display=swap.
+ - Components: .ui-btn (+ -primary/-ghost/-danger/-sm), .ui-card, .ui-stat, .ui-input/.ui-label/.ui-hint/.ui-error,
+   .ui-banner (+ -warn/-error/-good), .ui-chip (+ -accent/-good/-warn), .ui-empty (+ -icon), .ui-skeleton, .ui-overlay/.ui-modal/.ui-drawer,
+   text utilities .ui-text-ink/ink2/ink3/accent/good/warn/bad, .ui-icon.
+ - The /leads markup keeps its existing class names (btn, primary, small, card, stat, tag hp/rel/rev, notice, hint, err, empty); they are
+   aliases on the same kit rules. Reason: tests use them as hooks (a.btn touch-target check; 'class="tag hp"' must-not-appear checks), and
+   renaming would make those checks pass trivially. Markup edits are only: class="ui" on <body>, the include, 5 kinds of inline SVG icon.
+ - Kept page rules the kit does not cover: header/nav, grid, row, meta, why, blockquote, coverage rows, checkboxes, progress bar
+   (its existing slide animation, recoloured).
+
+DELIBERATE DEVIATIONS FROM THE KIT
+ - Buttons 40px / 36px high (kit 36 / 32), 44px / 40px on touch screens: keeps tap targets usable and the existing >=34px test meaningful.
+ - Section headings (h2) are sentence case, not uppercase: Chromium innerText returns transformed text, which broke an existing test
+   ("Sources searched") in my first full run; fixed in CSS, test not changed.
+ - Brand accent changes from lime to the kit's indigo / ink. Flintel's dark theme is replaced by the kit's light theme on /leads only,
+   so /leads now looks different from chat and pricing until those are restyled.
+
+VERIFIED
+ - Full suite, origin/main copy vs change (separate copies, caches cleared): base 57 failed / 6993 passed / 3 errors;
+   change 57 failed / 6993 passed / 3 errors; failure sets identical (NEW none, GONE none). tests/test_staging_seed.py alone: 34 passed.
+   (Baseline is 57 rather than the 52 of earlier rounds because origin/main gained tests since; those 57 + 3 are pre-existing.)
+ - Lead tests incl. the real-Chromium viewport/overflow/touch-target tests at 375, 768 and 1280 px: 132 passed.
+ - Before/after screenshots of every /leads page (overview empty + filled, profile, find, scan, scan incomplete, my leads, lead detail)
+   at 1280x800 and 390x844 (2x), rendered from the same fixtures the existing browser tests use.
+NOT VERIFIED
+ - Real production data, real login and the live server (pages rendered through the test client with fakes).
+ - Safari / Firefox (Chromium only). The Google Fonts request in production (it loaded in the sandbox).
+ - Empty states for "no source available" and "no leads with this status" were not screenshotted (no fixture renders them).
